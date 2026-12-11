@@ -1,0 +1,10 @@
+全市日报数据/
+小时数据缓存/
+长智镇小时数据/
+按日统计Excel/
+按月统计Excel/
+全市月报Excel/
+logs/
+.pids/
+__pycache__/
+.DS_Store
