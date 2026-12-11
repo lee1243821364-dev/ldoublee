@@ -1126,13 +1126,10 @@ function setTip(elId, msg, cls=''){
   el.textContent = msg;
   el.className = 'tip' + (cls ? ' '+cls : '');
 }
-function triggerDownload(url, filename){
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(()=>a.remove(), 500);
+function showDownloadTip(elId, url, filename){
+  const el = $(elId);
+  el.className = 'tip ok';
+  el.innerHTML = `已生成文件！<a href="${url}" download="${filename}" style="margin-left:8px;color:#1d4ed8;text-decoration:underline;font-weight:700">点击下载：${filename}</a>`;
 }
 
 function switchTab(name){
@@ -1233,6 +1230,15 @@ function syncMonth(force){
     .catch(e=>{ setTip('tip', '请求异常：'+e, 'err'); $('btn-fill').disabled=false; $('btn-force').disabled=false; });
 }
 
+function triggerDownload(url, filename){
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(()=>a.remove(), 500);
+}
+
 function exportMonth(){
   const y = $('year-select').value, m = $('month-select').value;
   $('btn-export').disabled = true;
@@ -1241,8 +1247,9 @@ function exportMonth(){
     .then(r=>r.json())
     .then(d=>{
       if(d.error){ setTip('tip', '导出失败：'+d.error, 'err'); return; }
-      setTip('tip', `已保存到：${d.path}`, 'ok');
-      triggerDownload(`/api/month_excel?year=${y}&month=${m}`, d.filename);
+      const url = `/api/month_excel?year=${y}&month=${m}`;
+      showDownloadTip('tip', url, d.filename);
+      triggerDownload(url, d.filename);
     })
     .catch(e=> setTip('tip', '导出失败：'+e, 'err'))
     .finally(()=>{ $('btn-export').disabled = false; });
@@ -1317,8 +1324,9 @@ function exportMonthRanking(){
     .then(r=>r.json())
     .then(d=>{
       if(d.error){ setTip('mr-tip', '导出失败：'+d.error, 'err'); return; }
-      setTip('mr-tip', `已保存到：${d.path}`, 'ok');
-      triggerDownload(`/api/month_ranking_excel?year=${y}&month=${m}`, d.filename);
+      const url = `/api/month_ranking_excel?year=${y}&month=${m}`;
+      showDownloadTip('mr-tip', url, d.filename);
+      triggerDownload(url, d.filename);
     })
     .catch(e=> setTip('mr-tip', '导出失败：'+e, 'err'))
     .finally(()=>{ $('btn-mr-export').disabled = false; });
@@ -1443,8 +1451,9 @@ function exportWeekRanking(){
     .then(r=>r.json())
     .then(d=>{
       if(d.error){ setTip('wr-tip', '导出失败：'+d.error, 'err'); return; }
-      setTip('wr-tip', `已保存到：${d.path}`, 'ok');
-      triggerDownload(`/api/week_ranking_excel?start=${encodeURIComponent(start)}`, d.filename);
+      const url = `/api/week_ranking_excel?start=${encodeURIComponent(start)}`;
+      showDownloadTip('wr-tip', url, d.filename);
+      triggerDownload(url, d.filename);
     })
     .catch(e=> setTip('wr-tip', '导出失败：'+e, 'err'))
     .finally(()=>{ $('btn-wr-export').disabled = false; });

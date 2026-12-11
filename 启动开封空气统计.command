@@ -24,7 +24,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 try:
     import openpyxl
@@ -733,6 +733,21 @@ function renderTongxuHourly(elId, rows, avgRow, key, avgKey, worstKey, worstAvgK
   $(elId).innerHTML = html;
 }
 
+function triggerDownload(url, filename){
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(()=>a.remove(), 500);
+}
+
+function showDownloadStatus(url, filename){
+  const el = $('daily-status');
+  el.className = 'status-bar ok';
+  el.innerHTML = `已生成文件！<a href="${url}" download="${filename}" style="margin-left:8px;color:#1d4ed8;text-decoration:underline;font-weight:700">点击下载：${filename}</a>`;
+}
+
 function exportDailyExcel(){
   const dateStr = $('daily-date').value;
   if(!dateStr){ setDailyStatus('请先选择日期', 'err'); return; }
@@ -742,7 +757,9 @@ function exportDailyExcel(){
     .then(r=>r.json())
     .then(d=>{
       if(d.error){ setDailyStatus('导出失败：'+d.error, 'err'); return; }
-      setDailyStatus(`已保存到：${d.path}`, 'ok');
+      const dlUrl = `/api/download_daily_excel?date=${encodeURIComponent(dateStr)}`;
+      showDownloadStatus(dlUrl, d.filename);
+      triggerDownload(dlUrl, d.filename);
     })
     .catch(e=> setDailyStatus('导出异常：'+e, 'err'))
     .finally(()=>{ $('btn-daily-excel').disabled = false; });
@@ -757,7 +774,9 @@ function exportChangzhiExcel(){
     .then(r=>r.json())
     .then(d=>{
       if(d.error){ setDailyStatus('生成失败：'+d.error, 'err'); return; }
-      setDailyStatus(`已保存到：${d.path}`, 'ok');
+      const dlUrl = `/api/download_changzhi_hourly?date=${encodeURIComponent(dateStr)}`;
+      showDownloadStatus(dlUrl, d.filename);
+      triggerDownload(dlUrl, d.filename);
     })
     .catch(e=> setDailyStatus('生成异常：'+e, 'err'))
     .finally(()=>{ $('btn-cz-excel').disabled = false; });
@@ -775,13 +794,26 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
-    def _send(self, body, ctype="text/html; charset=utf-8", status=200):
+    def _send(self, body, ctype="text/html; charset=utf-8", status=200, headers=None):
         data = body if isinstance(body, bytes) else body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        if headers:
+            for k, v in headers.items():
+                self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
+
+    def _send_xlsx_file(self, filepath, filename):
+        with open(filepath, "rb") as f:
+            content = f.read()
+        fn_enc = quote(filename)
+        self._send(
+            content,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f"attachment; filename=\"{fn_enc}\"; filename*=UTF-8''{fn_enc}"},
+        )
 
     def _send_json(self, obj, status=200):
         self._send(json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8", status=status)
@@ -819,6 +851,30 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_export_daily(qs)
             return
 
+        if path == "/api/download_daily_excel":
+            date_str = qs.get("date", [""])[0].strip()
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", date_str):
+                self._send("日期格式错误", "text/plain; charset=utf-8", status=400)
+                return
+            try:
+                out_path, filename = export_daily_11towns_excel(date_str)
+                self._send_xlsx_file(out_path, filename)
+            except Exception as e:
+                self._send(str(e), "text/plain; charset=utf-8", status=500)
+            return
+
+        if path == "/api/download_changzhi_hourly":
+            date_str = qs.get("date", [""])[0].strip()
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", date_str):
+                self._send("日期格式错误", "text/plain; charset=utf-8", status=400)
+                return
+            try:
+                out_path, filename = export_changzhi_24h_excel(date_str)
+                self._send_xlsx_file(out_path, filename)
+            except Exception as e:
+                self._send(str(e), "text/plain; charset=utf-8", status=500)
+            return
+
         self._send("Not Found", "text/plain; charset=utf-8", status=404)
 
     def do_POST(self):
@@ -832,6 +888,30 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/export_daily_excel":
             self._handle_export_daily(qs)
+            return
+
+        if path == "/api/download_daily_excel":
+            date_str = qs.get("date", [""])[0].strip()
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", date_str):
+                self._send("日期格式错误", "text/plain; charset=utf-8", status=400)
+                return
+            try:
+                out_path, filename = export_daily_11towns_excel(date_str)
+                self._send_xlsx_file(out_path, filename)
+            except Exception as e:
+                self._send(str(e), "text/plain; charset=utf-8", status=500)
+            return
+
+        if path == "/api/download_changzhi_hourly":
+            date_str = qs.get("date", [""])[0].strip()
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", date_str):
+                self._send("日期格式错误", "text/plain; charset=utf-8", status=400)
+                return
+            try:
+                out_path, filename = export_changzhi_24h_excel(date_str)
+                self._send_xlsx_file(out_path, filename)
+            except Exception as e:
+                self._send(str(e), "text/plain; charset=utf-8", status=500)
             return
 
         self._send("Not Found", "text/plain; charset=utf-8", status=404)
