@@ -74,13 +74,43 @@ start_watchdog() {
   echo $! > "$PID_DIR/${name}.pid"
 }
 
+start_git_autosync() {
+  local logfile="$LOG_DIR/sync.log"
+  nohup bash -c '
+    cd "'"$BASE_DIR"'" || exit 1
+    while true; do
+      sleep 60
+      if git fetch origin main >/dev/null 2>&1; then
+        LOCAL="$(git rev-parse HEAD 2>/dev/null || true)"
+        REMOTE="$(git rev-parse origin/main 2>/dev/null || true)"
+        if [ -n "$LOCAL" ] && [ -n "$REMOTE" ] && [ "$LOCAL" != "$REMOTE" ]; then
+          echo "[$(date "+%Y-%m-%d %H:%M:%S")] 检测到远程更新 ($LOCAL -> $REMOTE)，正在拉取..." >> "'"$logfile"'"
+          if git pull --ff-only origin main >> "'"$logfile"'" 2>&1; then
+            echo "[$(date "+%Y-%m-%d %H:%M:%S")] 更新成功，正在重启 8088/8090 服务..." >> "'"$logfile"'"
+            pkill -f "启动开封空气统计.command" 2>/dev/null || true
+            pkill -f "全市周月排名统计.command" 2>/dev/null || true
+          else
+            echo "[$(date "+%Y-%m-%d %H:%M:%S")] git pull 失败，请检查同步日志。" >> "'"$logfile"'"
+          fi
+        fi
+      fi
+    done
+  ' >/dev/null 2>&1 &
+  echo $! > "$PID_DIR/git_sync.pid"
+}
+
 check_status() {
   local a_ok="未运行"
   local b_ok="未运行"
+  local s_ok="未运行"
   pgrep -f "启动开封空气统计.command" >/dev/null 2>&1 && a_ok="运行中 (端口 8088)"
   pgrep -f "全市周月排名统计.command" >/dev/null 2>&1 && b_ok="运行中 (端口 8090)"
+  if [ -f "$PID_DIR/git_sync.pid" ] && kill -0 "$(cat "$PID_DIR/git_sync.pid" 2>/dev/null || echo 0)" 2>/dev/null; then
+    s_ok="运行中 (每60秒检测更新)"
+  fi
   echo "24小时统计服务  : $a_ok"
   echo "全市周月排名服务: $b_ok"
+  echo "Git 自动同步    : $s_ok"
   print_urls
 }
 
@@ -105,6 +135,9 @@ start_services() {
   stop_services >/dev/null 2>&1
   start_watchdog "daily_8088" "$SCRIPT_A" "$LOG_DIR/daily.log"
   start_watchdog "city_8090" "$SCRIPT_B" "$LOG_DIR/city.log"
+  if command -v git >/dev/null 2>&1 && [ -d "$BASE_DIR/.git" ]; then
+    start_git_autosync
+  fi
   sleep 1.5
   echo "两个服务已全部在后台启动（带防崩溃自动重启）！"
   echo "日志文件：$LOG_DIR/daily.log 与 $LOG_DIR/city.log"
