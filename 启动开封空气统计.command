@@ -4,11 +4,13 @@
 长智镇空气质量统计报告（端口 8088）
 ================================================================
 单文件 Python + 内置 ThreadingHTTPServer + 网页
-数据范围：通许县 11 个乡镇，本站 = 通许长智镇（MN=853）
+数据范围：通许县 11 个考核乡镇（本站 = 通许长智镇 MN=853）+ 周边/县城参照站 + 全市 116 站实时盯盘
 功能：
-  1. 按日统计：11 乡镇 24 小时逐时 PM2.5 / PM10（底部均值行 + 每小时及日均后四名标红标注）
-  2. 长智镇 24 小时逐时数据（横向两段 00:00~11:00 / 12:00~23:00，不标注倒数、不高亮）
-  3. 支持「今日」「昨日」快捷切换，支持导出 11 乡镇小时统计 Excel 与长智镇 24 小时 Excel
+  1. 按日统计（24小时）：11 乡镇逐时 PM2.5 / PM10（底部均值行 + 每小时及日均后四名标红）+ 6 个周边/县城参照站 + 导出 Excel
+  2. 实时盯盘 · 气象溯源 · 预警巡检：
+     - 5 分钟级实时盯盘（17 个市/县标准站，含通许地税局/实验小学）+ 仪器质控/倒挂/断线/超标预警
+     - 气象五参数（风向、风速、湿度、气温、气压）+ 长智镇上风向传输溯源诊断
+     - 全网最新整点全站点六参看板（116 站分类筛选 + AQI 色块 + 首要污染物）
 ================================================================
 """
 import concurrent.futures
@@ -53,8 +55,9 @@ SOAP_USER = "comleader"
 SOAP_PASS = "11"
 PREFERRED_PORT = int(os.environ.get("AIR_STATS_PORT", "8088"))
 SELF_MN = "853"
+CACHE_SCHEMA_V = 2
 
-# 通许县 11 个乡镇（固定顺序）
+# 通许县 11 个考核乡镇（固定顺序）
 TONGXU_STATIONS = [
     {"mn": "849", "name": "通许竖岗镇",   "short": "竖岗镇",   "is_self": False},
     {"mn": "850", "name": "通许玉皇庙镇", "short": "玉皇庙镇", "is_self": False},
@@ -69,6 +72,58 @@ TONGXU_STATIONS = [
     {"mn": "859", "name": "通许厉庄乡",   "short": "厉庄乡",   "is_self": False},
 ]
 
+# 周边及县城参照站点（不计入 11 乡镇均值与倒数排名）
+REF_STATIONS = [
+    {"mn": "890", "name": "通许县城关镇",   "short": "通许城关镇",   "tag": "县城"},
+    {"mn": "951", "name": "通许产业集聚区", "short": "通许集聚区",   "tag": "本县园区"},
+    {"mn": "865", "name": "祥符仇楼镇",     "short": "祥符仇楼镇",   "tag": "正北接壤"},
+    {"mn": "846", "name": "杞县高阳镇",     "short": "杞县高阳镇",   "tag": "东北接壤"},
+    {"mn": "829", "name": "杞县葛岗镇",     "short": "杞县葛岗镇",   "tag": "正东接壤"},
+    {"mn": "845", "name": "杞县沙沃乡",     "short": "杞县沙沃乡",   "tag": "东南接壤"},
+]
+
+TONGXU_11_MNS = {s["mn"] for s in TONGXU_STATIONS}
+REF_MNS = {s["mn"] for s in REF_STATIONS}
+COUNTY_TOWN_PARK_MNS = {"892", "893", "954", "950", "952", "953", "935", "936", "955"}
+
+STAT_MAP = {
+    "H": "有效数据不足",
+    "BB": "连接不良",
+    "B": "运行不良",
+    "W": "等待数据恢复",
+    "HSp": "数据超上限",
+    "LSP": "数据超下限",
+    "PS": "跨度检查",
+    "PZ": "零点检查",
+    "AS": "精度检查",
+    "CZ": "零点校准",
+    "RM": "审核无效",
+}
+
+UPWIND_MAP = {
+    "北风":   [{"mn": "865", "name": "祥符仇楼镇", "dir": "正北"}],
+    "东北风": [{"mn": "846", "name": "杞县高阳镇", "dir": "东北"}, {"mn": "850", "name": "通许玉皇庙镇", "dir": "东北"}],
+    "东风":   [{"mn": "829", "name": "杞县葛岗镇", "dir": "正东"}],
+    "东南风": [{"mn": "851", "name": "通许四所楼镇", "dir": "东南"}, {"mn": "845", "name": "杞县沙沃乡", "dir": "东南"}],
+    "南风":   [{"mn": "858", "name": "通许练城乡", "dir": "正南"}],
+    "西南风": [{"mn": "859", "name": "通许厉庄乡", "dir": "西南"}],
+    "西风":   [{"mn": "857", "name": "通许邸阁乡", "dir": "偏西"}, {"mn": "856", "name": "通许大岗李乡", "dir": "偏西"}, {"mn": "855", "name": "通许孙营乡", "dir": "偏西"}],
+    "西北风": [{"mn": "852", "name": "通许朱砂镇", "dir": "西北"}, {"mn": "890", "name": "通许县城关镇", "dir": "西北"}],
+}
+
+SURROUND_COMPASS = [
+    {"dir": "正北", "mn": "865", "name": "祥符仇楼镇"},
+    {"dir": "东北", "mn": "846", "name": "杞县高阳镇"},
+    {"dir": "正东", "mn": "829", "name": "杞县葛岗镇"},
+    {"dir": "东南", "mn": "851", "name": "通许四所楼镇"},
+    {"dir": "东南远", "mn": "845", "name": "杞县沙沃乡"},
+    {"dir": "正南", "mn": "858", "name": "通许练城乡"},
+    {"dir": "西南", "mn": "859", "name": "通许厉庄乡"},
+    {"dir": "西北", "mn": "852", "name": "通许朱砂镇"},
+    {"dir": "县城", "mn": "890", "name": "通许县城关镇"},
+    {"dir": "园区", "mn": "951", "name": "通许产业集聚区"},
+]
+
 
 # ================= 工具函数 =================
 def to_pos_int(value):
@@ -77,23 +132,89 @@ def to_pos_int(value):
         return None
     try:
         num = float(value)
-        if num > 0:
-            return int(round(num))
-        return None
+        return int(round(num)) if num > 0 else None
     except Exception:
         return None
 
 
-def parse_soap_head(xml_text, result_tag):
+def to_pos_float(value, ndigits=3):
+    if value is None or value == "":
+        return None
+    try:
+        num = float(value)
+        return round(num, ndigits) if num > 0 else None
+    except Exception:
+        return None
+
+
+def to_nonneg_float(value, ndigits=1):
+    if value is None or value == "":
+        return None
+    try:
+        num = float(value)
+        return round(num, ndigits) if num >= 0 else None
+    except Exception:
+        return None
+
+
+def to_float_any(value, ndigits=1):
+    if value is None or value == "":
+        return None
+    try:
+        return round(float(value), ndigits)
+    except Exception:
+        return None
+
+
+def deg_to_dir8(deg):
+    if deg is None:
+        return "未知"
+    dirs = ["北风", "东北风", "东风", "东南风", "南风", "西南风", "西风", "西北风"]
+    idx = int(((deg % 360) + 22.5) // 45) % 8
+    return dirs[idx]
+
+
+def aqi_info(aqi):
+    if aqi is None or aqi <= 0:
+        return "无", "aqi-none"
+    if aqi <= 50:
+        return "优", "aqi-1"
+    if aqi <= 100:
+        return "良", "aqi-2"
+    if aqi <= 150:
+        return "轻度污染", "aqi-3"
+    if aqi <= 200:
+        return "中度污染", "aqi-4"
+    if aqi <= 300:
+        return "重度污染", "aqi-5"
+    return "严重污染", "aqi-6"
+
+
+def decode_qc_issues(rec, fields):
+    issues = []
+    for col, label in fields:
+        code = str(rec.get(col, "") or "").strip()
+        if code and code != "0":
+            desc = STAT_MAP.get(code, f"异常({code})")
+            issues.append(f"{label}:{desc}")
+    return issues
+
+
+def parse_soap_payload(xml_text, result_tag):
     match = re.search(
         rf"<(?:\w+:)?{result_tag}[^>]*>(.*?)</(?:\w+:)?{result_tag}>",
         xml_text,
         flags=re.S,
     )
     if not match or not match.group(1).strip():
-        return []
+        return None
     raw = html_lib.unescape(match.group(1).strip())
-    payload = json.loads(raw)
+    return json.loads(raw)
+
+
+def extract_head_records(payload):
+    if payload is None:
+        return []
     if isinstance(payload, list):
         head = payload
     elif isinstance(payload, dict):
@@ -109,9 +230,7 @@ def parse_soap_head(xml_text, result_tag):
     return [r for r in head if isinstance(r, dict)] if isinstance(head, list) else []
 
 
-# ================= SOAP 小时接口 =================
-def fetch_hour_from_server(datetime_str):
-    """WebGetPublishLatestData，timetype=hour，pointtype=all，timeout=30。"""
+def call_soap_json(op, body_inner, timeout=20, retries=2):
     soap_body = (
         '<v:Envelope xmlns:i="http://www.w3.org/2001/XMLSchema-instance" '
         'xmlns:d="http://www.w3.org/2001/XMLSchema" '
@@ -120,37 +239,85 @@ def fetch_hour_from_server(datetime_str):
         '<v:Header><n0:AirSoapHeader xmlns:n0="http://www.comleader.com/">'
         f'<n0:UserName>{SOAP_USER}</n0:UserName><n0:Password>{SOAP_PASS}</n0:Password>'
         '</n0:AirSoapHeader></v:Header>'
-        '<v:Body><WebGetPublishLatestData xmlns="http://www.comleader.com/" id="o0" c:root="1">'
-        '<MN i:type="d:string"></MN>'
-        f'<UserName i:type="d:string">{SOAP_USER}</UserName>'
-        f'<Password i:type="d:string">{SOAP_PASS}</Password>'
-        '<pointtype i:type="d:string">all</pointtype>'
-        '<timetype i:type="d:string">hour</timetype>'
-        f'<datetime i:type="d:string">{datetime_str}</datetime>'
-        '</WebGetPublishLatestData></v:Body></v:Envelope>'
+        f'<v:Body><{op} xmlns="http://www.comleader.com/" id="o0" c:root="1">'
+        f'{body_inner}'
+        f'</{op}></v:Body></v:Envelope>'
     )
     req = urllib.request.Request(
         SOAP_URL,
         data=soap_body.encode("utf-8"),
         headers={
             "User-Agent": "kSOAP/2.0",
-            "SOAPAction": "http://www.comleader.com/WebGetPublishLatestData",
+            "SOAPAction": f"http://www.comleader.com/{op}",
             "Content-Type": "text/xml; charset=utf-8",
         },
         method="POST",
     )
-    for attempt in range(2):
+    for attempt in range(max(1, retries)):
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 xml_text = resp.read().decode("utf-8", errors="replace")
-            records = parse_soap_head(xml_text, "WebGetPublishLatestDataResult")
-            if records:
-                return records
+            return parse_soap_payload(xml_text, f"{op}Result")
         except Exception as e:
-            print(f"  [小时接口] {datetime_str} 第{attempt+1}次异常: {e}", flush=True)
-        if attempt == 0:
-            time.sleep(0.5)
-    return []
+            print(f"  [SOAP {op}] 第{attempt+1}次异常: {e}", flush=True)
+        if attempt < retries - 1:
+            time.sleep(0.4)
+    return None
+
+
+# ================= SOAP 数据接口 =================
+def fetch_hour_from_server(datetime_str):
+    """WebGetPublishLatestData，timetype=hour，pointtype=all，timeout=30。"""
+    inner = (
+        '<MN i:type="d:string"></MN>'
+        f'<UserName i:type="d:string">{SOAP_USER}</UserName>'
+        f'<Password i:type="d:string">{SOAP_PASS}</Password>'
+        '<pointtype i:type="d:string">all</pointtype>'
+        '<timetype i:type="d:string">hour</timetype>'
+        f'<datetime i:type="d:string">{datetime_str}</datetime>'
+    )
+    payload = call_soap_json("WebGetPublishLatestData", inner, timeout=30, retries=2)
+    return extract_head_records(payload)
+
+
+def fetch_minute_rt_data():
+    """GetLatestRtData（5 分钟级实时数据，17 个市/县标准站含通许 83/85）。"""
+    inner = (
+        '<MN i:type="d:string"></MN>'
+        f'<UserName i:type="d:string">{SOAP_USER}</UserName>'
+        f'<Password i:type="d:string">{SOAP_PASS}</Password>'
+    )
+    payload = call_soap_json("GetLatestRtData", inner, timeout=20, retries=2)
+    return extract_head_records(payload)
+
+
+def fetch_weather_24h():
+    """GetWeather24HourData（市区近 24 小时气象数据：风速、风向、气温、气压、湿度）。"""
+    inner = (
+        f'<UserName i:type="d:string">{SOAP_USER}</UserName>'
+        f'<Password i:type="d:string">{SOAP_PASS}</Password>'
+    )
+    payload = call_soap_json("GetWeather24HourData", inner, timeout=20, retries=2)
+    return extract_head_records(payload)
+
+
+def fetch_latest_published_hour():
+    """从当前整点回溯最多 3 小时，获取最新一版已发布的 116 站整点小时数据。"""
+    now = datetime.datetime.now().replace(minute=0, second=0, microsecond=0)
+    for back in range(4):
+        dt = now - datetime.timedelta(hours=back)
+        dt_str = dt.strftime("%Y-%m-%d %H:00:00")
+        recs = fetch_hour_from_server(dt_str)
+        valid_towns = sum(
+            1
+            for r in recs
+            if str(r.get("MN", "")).strip().isdigit()
+            and int(str(r.get("MN", "")).strip()) >= 800
+            and (to_pos_int(r.get("PM25_1H")) is not None or to_pos_int(r.get("PM10_1H")) is not None)
+        )
+        if valid_towns >= 10:
+            return dt_str, recs
+    return now.strftime("%Y-%m-%d %H:00:00"), []
 
 
 # ================= 小时本地缓存 =================
@@ -177,15 +344,16 @@ def save_hourly_cache(date_str, data):
 
 
 def fetch_24h_tongxu(date_str, force=False):
-    """拉取通许 11 乡镇全天 24 小时逐时 PM2.5 / PM10（3 并发）。"""
+    """拉取通许 11 乡镇 + 6 个周边/县城参照站全天 24 小时逐时 PM2.5 / PM10（3 并发）。"""
     if not force:
         cached = load_hourly_cache(date_str)
-        if cached and cached.get("date") == date_str:
+        if cached and cached.get("date") == date_str and cached.get("schema_v") == CACHE_SCHEMA_V:
             return cached, True
 
     print(f">>> 开始拉取 {date_str} 24小时逐时数据（3 并发）...", flush=True)
-    target_mns = {s["mn"] for s in TONGXU_STATIONS}
-    hourly = {s["mn"]: {"pm25": [None] * 24, "pm10": [None] * 24} for s in TONGXU_STATIONS}
+    all_target = TONGXU_STATIONS + REF_STATIONS
+    target_mns = {s["mn"] for s in all_target}
+    hourly = {s["mn"]: {"pm25": [None] * 24, "pm10": [None] * 24} for s in all_target}
 
     def task(hour):
         recs = fetch_hour_from_server(f"{date_str} {hour:02d}:00:00")
@@ -205,6 +373,7 @@ def fetch_24h_tongxu(date_str, force=False):
                 hourly[mn]["pm10"][h] = p10
 
     payload = {
+        "schema_v": CACHE_SCHEMA_V,
         "date": date_str,
         "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "hourly": hourly,
@@ -245,8 +414,8 @@ def calc_worst_n_ranks(value_map, top_n=4):
 def build_daily_response(date_str, force=False):
     payload, from_cache = fetch_24h_tongxu(date_str, force=force)
     hourly = payload["hourly"]
-    rows = []
-    for idx, st in enumerate(TONGXU_STATIONS, start=1):
+
+    def make_row(idx, st, is_ref=False):
         mn = st["mn"]
         p25 = hourly.get(mn, {}).get("pm25", [None] * 24)
         p10 = hourly.get(mn, {}).get("pm10", [None] * 24)
@@ -254,12 +423,14 @@ def build_daily_response(date_str, force=False):
         valid10 = [v for v in p10 if v is not None]
         avg25 = round(sum(valid25) / len(valid25), 1) if valid25 else None
         avg10 = round(sum(valid10) / len(valid10), 1) if valid10 else None
-        rows.append({
+        return {
             "idx": idx,
             "mn": mn,
             "name": st["name"],
             "short": st["short"],
-            "is_self": st["is_self"],
+            "tag": st.get("tag", ""),
+            "is_self": st.get("is_self", False),
+            "is_ref": is_ref,
             "pm25": p25,
             "pm10": p10,
             "avg_pm25": avg25,
@@ -269,7 +440,10 @@ def build_daily_response(date_str, force=False):
             "worst_pm10": [None] * 24,
             "worst_avg_pm25": None,
             "worst_avg_pm10": None,
-        })
+        }
+
+    rows = [make_row(idx, st, is_ref=False) for idx, st in enumerate(TONGXU_STATIONS, start=1)]
+    ref_rows = [make_row(idx, st, is_ref=True) for idx, st in enumerate(REF_STATIONS, start=1)]
 
     avg_hourly_25 = []
     avg_hourly_10 = []
@@ -307,6 +481,7 @@ def build_daily_response(date_str, force=False):
         "from_cache": from_cache,
         "updated_at": payload.get("updated_at", ""),
         "rows": rows,
+        "ref_rows": ref_rows,
         "avg_row": {
             "pm25": avg_hourly_25,
             "pm10": avg_hourly_10,
@@ -318,7 +493,7 @@ def build_daily_response(date_str, force=False):
 
 
 def export_daily_11towns_excel(date_str):
-    """导出通许县 11 乡镇逐时 PM2.5 / PM10 统计 Excel（含均值行与后四名标红），保存到本地目录。"""
+    """导出通许县 11 乡镇逐时 PM2.5 / PM10 统计 Excel（含均值行、后四名标红、周边参照站），保存到本地目录。"""
     if openpyxl is None:
         raise RuntimeError("缺少 openpyxl 库，请运行: python3 -m pip install --user openpyxl")
 
@@ -339,6 +514,10 @@ def export_daily_11towns_excel(date_str):
     worst_font = Font(name="Microsoft YaHei", bold=True, color="B91C1C", size=10)
     avg_fill = PatternFill("solid", fgColor="E8EEF5")
     avg_font = Font(name="Microsoft YaHei", bold=True, color="1B365D", size=10)
+    ref_hdr_fill = PatternFill("solid", fgColor="F1F5F9")
+    ref_hdr_font = Font(name="Microsoft YaHei", bold=True, color="475569", size=9.5)
+    ref_fill = PatternFill("solid", fgColor="F8FAFC")
+    ref_font = Font(name="Microsoft YaHei", color="334155", size=10)
     norm_font = Font(name="Microsoft YaHei", size=10)
 
     specs = [
@@ -433,8 +612,40 @@ def export_daily_11towns_excel(date_str):
             c.alignment = left if ci == 2 else center
             c.border = border
 
+        # 周边及县城参照站点（不计入 11 乡镇均值与倒数排名）
+        sep_r = avg_r + 1
+        ws.row_dimensions[sep_r].height = 20
+        ws.merge_cells(start_row=sep_r, start_column=1, end_row=sep_r, end_column=ncols)
+        sc = ws.cell(row=sep_r, column=1, value="周边及县城参照站点（不计入11乡镇均值与倒数排名）")
+        sc.font = ref_hdr_font
+        sc.alignment = left
+        for ci in range(1, ncols + 1):
+            ws.cell(row=sep_r, column=ci).fill = ref_hdr_fill
+            ws.cell(row=sep_r, column=ci).border = border
+
+        for offset, ref in enumerate(data["ref_rows"], start=1):
+            rr = sep_r + offset
+            ws.row_dimensions[rr].height = 20
+            c_idx = ws.cell(row=rr, column=1, value=f"参{ref['idx']}")
+            c_name = ws.cell(row=rr, column=2, value=f"{ref['short']}({ref['tag']})")
+            c_idx.alignment = center
+            c_name.alignment = left
+            for ci in range(1, ncols + 1):
+                cell = ws.cell(row=rr, column=ci)
+                cell.font = ref_font
+                cell.fill = ref_fill
+                cell.border = border
+                if ci >= 3 and ci <= 26:
+                    v = ref[key][ci - 3]
+                    cell.value = v if v is not None else ""
+                    cell.alignment = center
+                elif ci == 27:
+                    av = ref[avg_key]
+                    cell.value = av if av is not None else ""
+                    cell.alignment = center
+
         ws.column_dimensions["A"].width = 6
-        ws.column_dimensions["B"].width = 11
+        ws.column_dimensions["B"].width = 16
         for ci in range(3, 27):
             ws.column_dimensions[get_column_letter(ci)].width = 9.5
         ws.column_dimensions[get_column_letter(27)].width = 11
@@ -523,13 +734,306 @@ def export_changzhi_24h_excel(date_str):
     return out_path, filename
 
 
+# ================= 实时盯盘 · 气象溯源 · 预警巡检 =================
+def _classify_hourly_station(mn):
+    if mn in TONGXU_11_MNS:
+        return "tongxu_11"
+    if mn in REF_MNS:
+        return "tongxu_ref"
+    if mn in COUNTY_TOWN_PARK_MNS:
+        return "county_town_park"
+    return "urban_other"
+
+
+def build_realtime_overview():
+    """并发拉取 5 分钟级实时数据、24 小时气象及最新整点 116 站全指标数据并做溯源与异常诊断。"""
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
+        fut_rt = ex.submit(fetch_minute_rt_data)
+        fut_wx = ex.submit(fetch_weather_24h)
+        fut_hr = ex.submit(fetch_latest_published_hour)
+        rt_raw = fut_rt.result()
+        wx_raw = fut_wx.result()
+        hr_time_str, hr_raw = fut_hr.result()
+
+    # 1. 处理 17 个市/县标准站 5 分钟实时数据
+    minute_rt = []
+    rt_by_mn = {}
+    for rec in rt_raw:
+        mn = str(rec.get("MN", "")).strip()
+        if not mn:
+            continue
+        pm25 = to_pos_int(rec.get("PM25"))
+        pm10 = to_pos_int(rec.get("PM10"))
+        ws = to_nonneg_float(rec.get("WS"), 1)
+        wd = to_pos_float(rec.get("WD"), 1)
+        hu = to_pos_float(rec.get("HU"), 0)
+        qc_issues = decode_qc_issues(rec, [
+            ("PM25STAT", "PM2.5"),
+            ("PM10STAT", "PM10"),
+            ("SO2STAT", "SO2"),
+            ("NO2STAT", "NO2"),
+            ("COSTAT", "CO"),
+            ("O3STAT", "O3"),
+            ("WSSTAT", "风速"),
+            ("WDSTAT", "风向"),
+        ])
+        inversion = bool(pm25 is not None and pm10 is not None and pm25 > pm10)
+        offline = pm25 is None and pm10 is None
+        item = {
+            "mn": mn,
+            "name": str(rec.get("PointName", "")).strip() or f"站点{mn}",
+            "rec_time": str(rec.get("Rec_time", "")).strip(),
+            "pm25": pm25,
+            "pm10": pm10,
+            "o3": to_pos_int(rec.get("O3")),
+            "no2": to_pos_int(rec.get("NO2")),
+            "so2": to_pos_int(rec.get("SO2")),
+            "co": to_pos_float(rec.get("CO"), 2),
+            "ws": ws,
+            "wd": wd,
+            "dir_label": deg_to_dir8(wd),
+            "hu": int(round(hu)) if hu is not None else None,
+            "qc_issues": qc_issues,
+            "inversion": inversion,
+            "offline": offline,
+            "is_tongxu": mn in ("83", "85"),
+        }
+        minute_rt.append(item)
+        rt_by_mn[mn] = item
+
+    minute_rt.sort(key=lambda x: (0 if x["is_tongxu"] else 1, int(x["mn"]) if x["mn"].isdigit() else 9999))
+
+    # 2. 气象五参数：通许本地风向/风速/湿度（优先 83 通许地税局，备用 85）+ 市区气温/气压（GetWeather24HourData）
+    tx_wx_src = None
+    for candidate_mn in ("83", "85", "61"):
+        cand = rt_by_mn.get(candidate_mn)
+        if cand and (cand["ws"] is not None or cand["wd"] is not None or cand["hu"] is not None):
+            if cand["wd"] is not None or cand["hu"] is not None:
+                tx_wx_src = cand
+                break
+
+    city_wx_latest = None
+    wx_series_by_mn = {}
+    for rec in wx_raw:
+        mn = str(rec.get("MN", "")).strip()
+        pa = to_pos_float(rec.get("PA"), 1)
+        ta = to_float_any(rec.get("TA"), 1) if pa is not None else None
+        ws = to_nonneg_float(rec.get("SPEED"), 1)
+        wd = to_pos_float(rec.get("DIR"), 1)
+        hu = to_pos_float(rec.get("HU"), 0)
+        row_wx = {
+            "mn": mn,
+            "rec_time": str(rec.get("Rec_Time", "")).strip(),
+            "ta": ta,
+            "pa": pa,
+            "ws": ws,
+            "wd": wd,
+            "dir_label": deg_to_dir8(wd),
+            "hu": int(round(hu)) if hu is not None else None,
+        }
+        wx_series_by_mn.setdefault(mn, []).append(row_wx)
+
+    chosen_wx_mn = "61" if "61" in wx_series_by_mn else (next(iter(wx_series_by_mn), None))
+    weather_24h = []
+    if chosen_wx_mn:
+        weather_24h = sorted(wx_series_by_mn[chosen_wx_mn], key=lambda x: x["rec_time"])
+        for item in reversed(weather_24h):
+            if item["pa"] is not None:
+                city_wx_latest = item
+                break
+
+    local_dir = tx_wx_src["dir_label"] if tx_wx_src else (city_wx_latest["dir_label"] if city_wx_latest else "未知")
+    local_wd = tx_wx_src["wd"] if tx_wx_src else (city_wx_latest["wd"] if city_wx_latest else None)
+    local_ws = tx_wx_src["ws"] if tx_wx_src else (city_wx_latest["ws"] if city_wx_latest else None)
+    local_hu = tx_wx_src["hu"] if tx_wx_src else (city_wx_latest["hu"] if city_wx_latest else None)
+    weather_summary = {
+        "source_wind": tx_wx_src["name"] if tx_wx_src else "市区站",
+        "wind_time": tx_wx_src["rec_time"] if tx_wx_src else (city_wx_latest["rec_time"] if city_wx_latest else ""),
+        "dir_label": local_dir,
+        "wd": local_wd,
+        "ws": local_ws,
+        "hu": local_hu,
+        "ta": city_wx_latest["ta"] if city_wx_latest else None,
+        "pa": city_wx_latest["pa"] if city_wx_latest else None,
+        "city_source": f"站点{chosen_wx_mn}" if chosen_wx_mn else "",
+        "city_time": city_wx_latest["rec_time"] if city_wx_latest else "",
+        "series_24h": weather_24h[-24:],
+    }
+
+    # 3. 全网最新整点全站点数据（116 站）
+    hourly_stations = []
+    hourly_by_mn = {}
+    city_all_rec = None
+    seen_mns = set()
+
+    for rec in hr_raw:
+        mn = str(rec.get("MN", "")).strip()
+        if not mn:
+            continue
+        pm25 = to_pos_int(rec.get("PM25_1H"))
+        pm10 = to_pos_int(rec.get("PM10_1H"))
+        aqi = to_pos_int(rec.get("AQI_1H"))
+        if mn == "all":
+            if (pm25 is not None or pm10 is not None) and city_all_rec is None:
+                aqi_lvl, aqi_cls = aqi_info(aqi)
+                city_all_rec = {
+                    "mn": "all",
+                    "name": "全市均值",
+                    "pm25": pm25,
+                    "pm10": pm10,
+                    "aqi": aqi,
+                    "aqi_level": aqi_lvl,
+                    "aqi_cls": aqi_cls,
+                    "o3_1h": to_pos_int(rec.get("O3_1H")),
+                    "o3_8h": to_pos_int(rec.get("O3_8H")),
+                    "no2": to_pos_int(rec.get("NO2_1H")),
+                    "so2": to_pos_int(rec.get("SO2_1H")),
+                    "co": to_pos_float(rec.get("CO_1H"), 2),
+                    "primary": str(rec.get("PRIMARY_POLLUTANTS", "") or "").strip(),
+                }
+            continue
+        if mn in seen_mns:
+            continue
+        seen_mns.add(mn)
+
+        aqi_lvl, aqi_cls = aqi_info(aqi)
+        pri = str(rec.get("PRIMARY_POLLUTANTS", "") or "").strip()
+        if pri in ("-", "allhour"):
+            pri = ""
+        inversion = bool(pm25 is not None and pm10 is not None and pm25 > pm10)
+        offline = pm25 is None and pm10 is None
+        cat = _classify_hourly_station(mn)
+        item = {
+            "mn": mn,
+            "name": str(rec.get("POINTNAME", "")).strip() or f"站点{mn}",
+            "area": str(rec.get("AREA", "")).strip(),
+            "rec_time": str(rec.get("Rec_Time", "")).strip() or hr_time_str,
+            "category": cat,
+            "is_self": mn == SELF_MN,
+            "pm25": pm25,
+            "pm10": pm10,
+            "o3_1h": to_pos_int(rec.get("O3_1H")),
+            "o3_8h": to_pos_int(rec.get("O3_8H")),
+            "no2": to_pos_int(rec.get("NO2_1H")),
+            "so2": to_pos_int(rec.get("SO2_1H")),
+            "co": to_pos_float(rec.get("CO_1H"), 2),
+            "aqi": aqi,
+            "aqi_level": aqi_lvl,
+            "aqi_cls": aqi_cls,
+            "primary": pri,
+            "inversion": inversion,
+            "offline": offline,
+        }
+        hourly_stations.append(item)
+        hourly_by_mn[mn] = item
+
+    cat_order = {"tongxu_11": 0, "tongxu_ref": 1, "county_town_park": 2, "urban_other": 3}
+    hourly_stations.sort(key=lambda x: (cat_order.get(x["category"], 9), 0 if x["is_self"] else 1, int(x["mn"]) if x["mn"].isdigit() else 9999))
+
+    # 计算通许 11 乡镇当前整点实时顺位与后四名
+    tx11_items = [hourly_by_mn[s["mn"]] for s in TONGXU_STATIONS if s["mn"] in hourly_by_mn]
+    w25_now = calc_worst_n_ranks({x["mn"]: x["pm25"] for x in tx11_items}, 4)
+    w10_now = calc_worst_n_ranks({x["mn"]: x["pm10"] for x in tx11_items}, 4)
+
+    tx_sorted_25 = sorted([x for x in tx11_items if x["pm25"] is not None], key=lambda x: x["pm25"])
+    tx_sorted_10 = sorted([x for x in tx11_items if x["pm10"] is not None], key=lambda x: x["pm10"])
+    rank_good_25 = {x["mn"]: i for i, x in enumerate(tx_sorted_25, start=1)}
+    rank_good_10 = {x["mn"]: i for i, x in enumerate(tx_sorted_10, start=1)}
+
+    for x in tx11_items:
+        x["tx_worst_pm25"] = w25_now.get(x["mn"])
+        x["tx_worst_pm10"] = w10_now.get(x["mn"])
+        x["tx_rank_pm25"] = rank_good_25.get(x["mn"])
+        x["tx_rank_pm10"] = rank_good_10.get(x["mn"])
+
+    cz_now = hourly_by_mn.get(SELF_MN)
+
+    # 4. 上风向传输溯源分析
+    upwind_defs = UPWIND_MAP.get(local_dir, [])
+    upwind_stations = []
+    cz_p25 = cz_now["pm25"] if cz_now else None
+    cz_p10 = cz_now["pm10"] if cz_now else None
+    for u in upwind_defs:
+        st_rec = hourly_by_mn.get(u["mn"])
+        u_p25 = st_rec["pm25"] if st_rec else None
+        u_p10 = st_rec["pm10"] if st_rec else None
+        upwind_stations.append({
+            "mn": u["mn"],
+            "name": u["name"],
+            "dir": u["dir"],
+            "pm25": u_p25,
+            "pm10": u_p10,
+            "diff_pm25": (u_p25 - cz_p25) if (u_p25 is not None and cz_p25 is not None) else None,
+            "diff_pm10": (u_p10 - cz_p10) if (u_p10 is not None and cz_p10 is not None) else None,
+        })
+
+    surround_rows = []
+    for c in SURROUND_COMPASS:
+        st_rec = hourly_by_mn.get(c["mn"])
+        surround_rows.append({
+            "dir": c["dir"],
+            "mn": c["mn"],
+            "name": c["name"],
+            "pm25": st_rec["pm25"] if st_rec else None,
+            "pm10": st_rec["pm10"] if st_rec else None,
+            "is_upwind": any(u["mn"] == c["mn"] for u in upwind_defs),
+        })
+
+    diagnosis = "暂无风向或长智镇整点数据，请稍后刷新。"
+    if local_dir != "未知" and cz_now and upwind_stations:
+        higher_25 = [u["name"] for u in upwind_stations if u["diff_pm25"] is not None and u["diff_pm25"] >= 10]
+        higher_10 = [u["name"] for u in upwind_stations if u["diff_pm10"] is not None and u["diff_pm10"] >= 15]
+        if higher_25 or higher_10:
+            names = "、".join(dict.fromkeys(higher_25 + higher_10))
+            diagnosis = f"当前吹{local_dir}（{local_ws if local_ws is not None else '--'} m/s），上风向 {names} 明显高于长智镇，存在区域传输输入风险。"
+        else:
+            diagnosis = f"当前吹{local_dir}（{local_ws if local_ws is not None else '--'} m/s），上风向站点浓度与长智镇接近或更低，若长智镇偏高需重点排查本地扬尘或燃烟。"
+
+    # 5. 静态异常汇总（倒挂、掉线、仪器质控；超标阈值由前端动态实时判断）
+    anomalies = {
+        "inversions": [
+            {"source": "整点", "mn": x["mn"], "name": x["name"], "category": x["category"], "pm25": x["pm25"], "pm10": x["pm10"]}
+            for x in hourly_stations if x["inversion"]
+        ] + [
+            {"source": "5分钟", "mn": x["mn"], "name": x["name"], "category": "minute_rt", "pm25": x["pm25"], "pm10": x["pm10"]}
+            for x in minute_rt if x["inversion"]
+        ],
+        "offlines": [
+            {"source": "整点", "mn": x["mn"], "name": x["name"], "category": x["category"]}
+            for x in hourly_stations if x["offline"]
+        ],
+        "qc_faults": [
+            {"mn": x["mn"], "name": x["name"], "issues": x["qc_issues"], "is_tongxu": x["is_tongxu"]}
+            for x in minute_rt if x["qc_issues"]
+        ],
+    }
+
+    return {
+        "fetched_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "hour_time": hr_time_str,
+        "city_all": city_all_rec,
+        "changzhi": cz_now,
+        "tongxu_count": len(tx11_items),
+        "weather": weather_summary,
+        "upwind": {
+            "dir_label": local_dir,
+            "stations": upwind_stations,
+            "surround": surround_rows,
+            "diagnosis": diagnosis,
+        },
+        "anomalies": anomalies,
+        "minute_rt": minute_rt,
+        "hourly_stations": hourly_stations,
+    }
+
+
 # ================= 前端 HTML =================
 PAGE_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>长智镇空气质量统计报告</title>
+<title>长智镇空气质量统计与实时盯盘</title>
 <style>
 :root{
   --primary:#1d4ed8;
@@ -548,14 +1052,21 @@ PAGE_HTML = r"""<!DOCTYPE html>
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro Text","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);font-size:13px;line-height:1.5}
-header{background:linear-gradient(135deg,#0f2942 0%,#1d4b7a 58%,#2563eb 100%);color:#fff;padding:18px 24px;box-shadow:0 4px 18px rgba(15,41,66,.16)}
+header{background:linear-gradient(135deg,#0f2942 0%,#1d4b7a 58%,#2563eb 100%);color:#fff;padding:18px 24px 0;box-shadow:0 4px 18px rgba(15,41,66,.16)}
 header h1{margin:0;font-size:20px;font-weight:700;letter-spacing:.4px;display:flex;align-items:center;gap:10px}
 header h1::before{content:"";display:inline-block;width:6px;height:20px;border-radius:3px;background:#38bdf8}
-.container{max-width:1480px;margin:0 auto;padding:20px 20px 44px}
+.tabs{display:flex;gap:8px;margin-top:14px;overflow-x:auto;-webkit-overflow-scrolling:touch}
+.tab-btn{border:none;background:rgba(255,255,255,.15);color:rgba(255,255,255,.92);padding:9px 20px;border-radius:10px 10px 0 0;font-size:13.5px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s}
+.tab-btn:hover{background:rgba(255,255,255,.25);color:#fff}
+.tab-btn.active{background:var(--bg);color:var(--navy);box-shadow:0 -2px 8px rgba(15,23,42,.08)}
+.container{max-width:1500px;margin:0 auto;padding:20px 20px 44px}
+.panel{display:none}
+.panel.active{display:block}
 .toolbar{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:14px 18px;margin-bottom:18px;display:flex;flex-wrap:wrap;align-items:center;gap:10px;box-shadow:0 2px 10px rgba(15,23,42,.04)}
-.toolbar label{font-weight:600;color:#334155;font-size:13px}
-.toolbar input[type=date]{border:1px solid #cbd5e1;border-radius:8px;padding:7px 11px;font-size:13px;background:#f8fafc;color:var(--text);transition:border-color .15s,box-shadow .15s}
-.toolbar input[type=date]:focus{outline:none;border-color:var(--primary);background:#fff;box-shadow:0 0 0 3px rgba(37,99,235,.14)}
+.toolbar label{font-weight:600;color:#334155;font-size:13px;display:inline-flex;align-items:center;gap:5px}
+.toolbar input[type=date],.toolbar input[type=number],.toolbar select{border:1px solid #cbd5e1;border-radius:8px;padding:7px 10px;font-size:13px;background:#f8fafc;color:var(--text);transition:border-color .15s,box-shadow .15s}
+.toolbar input[type=number]{width:74px}
+.toolbar input:focus,.toolbar select:focus{outline:none;border-color:var(--primary);background:#fff;box-shadow:0 0 0 3px rgba(37,99,235,.14)}
 .btn{border:none;border-radius:8px;padding:8px 15px;font-size:13px;font-weight:600;cursor:pointer;background:linear-gradient(135deg,#1e40af,#2563eb);color:#fff;box-shadow:0 1px 3px rgba(37,99,235,.25);transition:transform .12s,box-shadow .15s,opacity .15s}
 .btn:hover{box-shadow:0 4px 10px rgba(37,99,235,.28);transform:translateY(-1px)}
 .btn:active{transform:translateY(0)}
@@ -568,7 +1079,7 @@ header h1::before{content:"";display:inline-block;width:6px;height:20px;border-r
 .status-bar.ok{color:var(--good);font-weight:600}
 .status-bar.err{color:var(--bad);font-weight:600}
 .card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:18px;margin-bottom:18px;box-shadow:0 2px 10px rgba(15,23,42,.04)}
-.card h2{margin:0 0 14px;font-size:15.5px;font-weight:700;color:var(--navy);display:flex;align-items:center;gap:8px}
+.card h2{margin:0 0 14px;font-size:15.5px;font-weight:700;color:var(--navy);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .card h2::before{content:"";width:4px;height:15px;border-radius:2px;background:var(--primary)}
 .table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--border);border-radius:10px}
 table{border-collapse:separate;border-spacing:0;width:100%;font-size:12.5px;font-variant-numeric:tabular-nums}
@@ -577,68 +1088,176 @@ th:last-child,td:last-child{border-right:none}
 tbody tr:last-child td{border-bottom:none}
 th{background:#f1f5f9;color:#1e293b;font-weight:600;position:sticky;top:0;z-index:2}
 td.left,th.left{text-align:left;padding-left:10px}
-.hourly-table th:nth-child(1),.hourly-table td:nth-child(1){position:sticky;left:0;z-index:3;min-width:44px;background:#fff}
-.hourly-table th:nth-child(2),.hourly-table td:nth-child(2){position:sticky;left:44px;z-index:3;min-width:98px;background:#fff;box-shadow:2px 0 6px rgba(15,23,42,.06)}
+.hourly-table th:nth-child(1),.hourly-table td:nth-child(1){position:sticky;left:0;z-index:3;min-width:46px;background:#fff}
+.hourly-table th:nth-child(2),.hourly-table td:nth-child(2){position:sticky;left:46px;z-index:3;min-width:128px;background:#fff;box-shadow:2px 0 6px rgba(15,23,42,.06)}
 .hourly-table thead th:nth-child(1),.hourly-table thead th:nth-child(2){z-index:5;background:#f1f5f9}
 tbody tr:nth-child(even) td{background:#fafcff}
 tbody tr:hover td{background:#eff6ff}
 tr.self-row td{background:var(--self-bg)!important;color:var(--self-text);font-weight:700}
 tr.avg-row td{background:#e2e8f0!important;color:#0f2942;font-weight:700}
+tr.ref-sep-row td{background:#f1f5f9!important;color:#475569;font-weight:700;text-align:left;padding-left:12px;font-size:12px}
+tr.ref-row td{background:#f8fafc!important;color:#334155}
 td.worst-cell,tr.self-row td.worst-cell{background:#fff1f2!important;color:#be123c!important;font-weight:700}
 .worst-rank{display:inline-block;font-size:10px;font-weight:700;color:#be123c;background:#ffe4e6;border:1px solid #fecdd3;border-radius:4px;padding:0 4px;margin-left:3px;line-height:1.4}
 .tag-self{display:inline-block;background:linear-gradient(135deg,#d97706,#f59e0b);color:#fff;font-size:10px;font-weight:600;padding:1px 6px;border-radius:999px;margin-left:5px;vertical-align:middle}
+.tag-ref{display:inline-block;background:#e2e8f0;color:#475569;font-size:10px;font-weight:600;padding:1px 6px;border-radius:999px;margin-left:5px;vertical-align:middle}
 .cz-table{max-width:780px}
 .cz-table th.seg{background:#e0ecff;color:#1e3a8a;font-size:12.5px}
 .empty{text-align:center;color:var(--muted);padding:32px 0}
+
+/* 实时盯盘 & 气象 & 预警卡片 */
+.dash-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin-bottom:18px}
+.stat-card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:16px 18px;box-shadow:0 2px 10px rgba(15,23,42,.04);border-top:4px solid var(--primary)}
+.stat-card.self{border-top-color:#f59e0b;background:linear-gradient(180deg,#fffbeb 0%,#ffffff 38%)}
+.stat-card.wx{border-top-color:#0ea5e9}
+.stat-card.upwind{border-top-color:#10b981}
+.stat-card .st-title{font-size:13px;font-weight:700;color:var(--navy);margin-bottom:10px;display:flex;justify-content:space-between;align-items:center}
+.stat-card .st-time{font-size:11.5px;font-weight:400;color:var(--muted)}
+.metric-row{display:flex;gap:16px;flex-wrap:wrap;align-items:baseline;margin-bottom:8px}
+.metric-box .m-label{font-size:11.5px;color:var(--muted)}
+.metric-box .m-val{font-size:22px;font-weight:700;color:var(--navy);line-height:1.25}
+.diag-box{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:9px 11px;font-size:12.5px;color:#334155;margin-top:8px}
+.alert-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px}
+.alert-col{border-radius:10px;padding:12px 14px;border:1px solid var(--border)}
+.alert-col.red{background:#fff1f2;border-color:#fecdd3}
+.alert-col.orange{background:#fff7ed;border-color:#fed7aa}
+.alert-col.yellow{background:#fefce8;border-color:#fef08a}
+.alert-col h3{margin:0 0 8px;font-size:13px;font-weight:700}
+.alert-col.red h3{color:#be123c}
+.alert-col.orange h3{color:#c2410c}
+.alert-col.yellow h3{color:#a16207}
+.alert-list{margin:0;padding-left:16px;font-size:12px;color:#334155;max-height:170px;overflow-y:auto}
+.alert-list li{margin-bottom:4px}
+.aqi-pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;color:#fff}
+.aqi-1{background:#16a34a}
+.aqi-2{background:#eab308;color:#422006}
+.aqi-3{background:#f97316}
+.aqi-4{background:#dc2626}
+.aqi-5{background:#9333ea}
+.aqi-6{background:#7f1d1d}
+.aqi-none{background:#cbd5e1;color:#334155}
+.badge-warn{display:inline-block;background:#ffe4e6;color:#be123c;border:1px solid #fecdd3;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:600;margin:1px}
+.badge-inv{display:inline-block;background:#ffedd5;color:#c2410c;border:1px solid #fed7aa;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:600;margin:1px}
+.badge-ok{display:inline-block;background:#dcfce7;color:#15803d;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:600}
+.compass-grid{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.compass-chip{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:4px 8px;font-size:11.5px}
+.compass-chip.upwind-hit{background:#ecfdf5;border-color:#6ee7b7;color:#065f46;font-weight:700}
+.filter-pills{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+.pill-btn{border:1px solid #cbd5e1;background:#f8fafc;color:#334155;border-radius:999px;padding:5px 12px;font-size:12px;font-weight:600;cursor:pointer}
+.pill-btn.active{background:#1e40af;color:#fff;border-color:#1e40af}
+
 @media (max-width:768px){
-  header{padding:14px 16px}
+  header{padding:14px 14px 0}
   header h1{font-size:17px}
+  .tab-btn{padding:8px 14px;font-size:12.5px}
   .container{padding:12px 10px 32px}
   .toolbar{padding:12px;gap:8px}
-  .btn,.toolbar input[type=date]{min-height:38px;font-size:13px;padding:7px 12px}
+  .btn,.toolbar input[type=date],.toolbar select{min-height:38px;font-size:13px;padding:7px 10px}
   .card{padding:12px;border-radius:12px}
   .card h2{font-size:14.5px;margin-bottom:10px}
-  th,td{padding:6px 6px;font-size:12px}
+  th,td{padding:6px 5px;font-size:12px}
 }
 </style>
 </head>
 <body>
 <header>
-  <h1>长智镇空气质量统计报告</h1>
+  <h1>长智镇空气质量统计与实时盯盘</h1>
+  <div class="tabs">
+    <button class="tab-btn active" id="tab-btn-daily" onclick="switchTab('daily')">按日统计（24小时）</button>
+    <button class="tab-btn" id="tab-btn-realtime" onclick="switchTab('realtime')">实时盯盘 · 气象溯源 · 预警巡检</button>
+  </div>
 </header>
 
 <div class="container">
-  <div class="toolbar">
-    <button class="btn sec" onclick="selectQuickDate(0)">今日</button>
-    <button class="btn sec" onclick="selectQuickDate(-1)">昨日</button>
-    <label for="daily-date">选择日期：</label>
-    <input type="date" id="daily-date">
-    <button class="btn" id="btn-daily-load" onclick="loadDaily(false)">查询</button>
-    <button class="btn sec" id="btn-daily-force" onclick="loadDaily(true)">强制重拉</button>
-    <button class="btn green" id="btn-daily-excel" onclick="exportDailyExcel()">导出小时统计Excel</button>
-    <button class="btn green" id="btn-cz-excel" onclick="exportChangzhiExcel()">生成长智镇24小时Excel</button>
-    <div class="status-bar" id="daily-status"></div>
+  <!-- ================= 标签页 1：按日统计 ================= -->
+  <div id="panel-daily" class="panel active">
+    <div class="toolbar">
+      <button class="btn sec" onclick="selectQuickDate(0)">今日</button>
+      <button class="btn sec" onclick="selectQuickDate(-1)">昨日</button>
+      <label for="daily-date">选择日期：</label>
+      <input type="date" id="daily-date">
+      <button class="btn" id="btn-daily-load" onclick="loadDaily(false)">查询</button>
+      <button class="btn sec" id="btn-daily-force" onclick="loadDaily(true)">强制重拉</button>
+      <label><input type="checkbox" id="chk-show-ref" checked onchange="reRenderDaily()"> 显示周边及县城参照站</label>
+      <button class="btn green" id="btn-daily-excel" onclick="exportDailyExcel()">导出小时统计Excel</button>
+      <button class="btn green" id="btn-cz-excel" onclick="exportChangzhiExcel()">生成长智镇24小时Excel</button>
+      <div class="status-bar" id="daily-status"></div>
+    </div>
+
+    <div class="card">
+      <h2>长智镇 24 小时逐时数据</h2>
+      <div class="table-wrap" id="cz-hourly-wrap"><div class="empty">暂无数据</div></div>
+    </div>
+
+    <div class="card">
+      <h2>通许县 11 乡镇逐时 PM2.5</h2>
+      <div class="table-wrap" id="tx-pm25-wrap"><div class="empty">暂无数据</div></div>
+    </div>
+
+    <div class="card">
+      <h2>通许县 11 乡镇逐时 PM10</h2>
+      <div class="table-wrap" id="tx-pm10-wrap"><div class="empty">暂无数据</div></div>
+    </div>
   </div>
 
-  <div class="card">
-    <h2>长智镇 24 小时逐时数据</h2>
-    <div class="table-wrap" id="cz-hourly-wrap"><div class="empty">暂无数据</div></div>
-  </div>
+  <!-- ================= 标签页 2：实时盯盘 · 气象溯源 · 预警巡检 ================= -->
+  <div id="panel-realtime" class="panel">
+    <div class="toolbar">
+      <button class="btn" id="btn-rt-refresh" onclick="loadRealtime()">立即刷新</button>
+      <label><input type="checkbox" id="chk-auto-rt" checked onchange="toggleAutoRefresh()"> 每5分钟自动刷新</label>
+      <label>PM2.5超标线：<input type="number" id="thr-pm25" value="75" min="1" onchange="saveThresholds()"></label>
+      <label>PM10超标线：<input type="number" id="thr-pm10" value="150" min="1" onchange="saveThresholds()"></label>
+      <label>预警范围：
+        <select id="alert-scope" onchange="renderRealtime()">
+          <option value="tongxu">通许及周边参照</option>
+          <option value="all">全市全部站点</option>
+        </select>
+      </label>
+      <div class="status-bar" id="rt-status"></div>
+    </div>
 
-  <div class="card">
-    <h2>通许县 11 乡镇逐时 PM2.5</h2>
-    <div class="table-wrap" id="tx-pm25-wrap"><div class="empty">暂无数据</div></div>
-  </div>
+    <div id="rt-summary-cards" class="dash-grid"></div>
 
-  <div class="card">
-    <h2>通许县 11 乡镇逐时 PM10</h2>
-    <div class="table-wrap" id="tx-pm10-wrap"><div class="empty">暂无数据</div></div>
+    <div class="card">
+      <h2>异常与超标自动预警</h2>
+      <div id="rt-alerts" class="alert-grid"><div class="empty">正在加载...</div></div>
+    </div>
+
+    <div class="card">
+      <h2>5 分钟级实时盯盘（市 / 县标准站，含通许地税局 · 通许实验小学）</h2>
+      <div class="table-wrap" id="rt-minute-wrap"><div class="empty">暂无数据</div></div>
+    </div>
+
+    <div class="card">
+      <h2>全网最新整点全站点六参看板</h2>
+      <div class="filter-pills" id="rt-cat-pills">
+        <button class="pill-btn active" data-cat="tongxu_all" onclick="setHourlyCat('tongxu_all')">通许全县及周边</button>
+        <button class="pill-btn" data-cat="tongxu_11" onclick="setHourlyCat('tongxu_11')">通许11考核乡镇</button>
+        <button class="pill-btn" data-cat="county_town_park" onclick="setHourlyCat('county_town_park')">各县城关镇与集聚区</button>
+        <button class="pill-btn" data-cat="urban_other" onclick="setHourlyCat('urban_other')">市区及区属乡办</button>
+        <button class="pill-btn" data-cat="all" onclick="setHourlyCat('all')">全市全部站点</button>
+      </div>
+      <div class="table-wrap" id="rt-hourly-wrap"><div class="empty">暂无数据</div></div>
+    </div>
   </div>
 </div>
 
 <script>
 const $ = id => document.getElementById(id);
 function fmtVal(v){ return (v===null || v===undefined || v==='') ? '' : v; }
+
+function switchTab(name){
+  ['daily','realtime'].forEach(t=>{
+    $('tab-btn-'+t).classList.toggle('active', t===name);
+    $('panel-'+t).classList.toggle('active', t===name);
+  });
+  if(name==='realtime' && !lastRtData){
+    loadRealtime();
+  }
+}
+
+// ---------------- Tab 1: 按日统计 ----------------
+let lastDailyData = null;
 
 function formatDateOffset(offsetDays){
   const d = new Date();
@@ -672,16 +1291,22 @@ function loadDaily(force){
     .then(r=>r.json())
     .then(d=>{
       if(d.error){ setDailyStatus('加载失败：'+d.error, 'err'); return; }
+      lastDailyData = d;
       setDailyStatus(`${d.date} 加载完成（${d.from_cache ? '本机缓存' : '联网拉取'}）`, 'ok');
-      renderChangzhiHourly(d);
-      renderTongxuHourly('tx-pm25-wrap', d.rows, d.avg_row, 'pm25', 'avg_pm25', 'worst_pm25', 'worst_avg_pm25');
-      renderTongxuHourly('tx-pm10-wrap', d.rows, d.avg_row, 'pm10', 'avg_pm10', 'worst_pm10', 'worst_avg_pm10');
+      reRenderDaily();
     })
     .catch(e=> setDailyStatus('请求异常：'+e, 'err'))
     .finally(()=>{
       $('btn-daily-load').disabled = false;
       $('btn-daily-force').disabled = false;
     });
+}
+
+function reRenderDaily(){
+  if(!lastDailyData) return;
+  renderChangzhiHourly(lastDailyData);
+  renderTongxuHourly('tx-pm25-wrap', lastDailyData.rows, lastDailyData.ref_rows, lastDailyData.avg_row, 'pm25', 'avg_pm25', 'worst_pm25', 'worst_avg_pm25');
+  renderTongxuHourly('tx-pm10-wrap', lastDailyData.rows, lastDailyData.ref_rows, lastDailyData.avg_row, 'pm10', 'avg_pm10', 'worst_pm10', 'worst_avg_pm10');
 }
 
 function renderChangzhiHourly(d){
@@ -700,7 +1325,7 @@ function renderChangzhiHourly(d){
   $('cz-hourly-wrap').innerHTML = html;
 }
 
-function renderTongxuHourly(elId, rows, avgRow, key, avgKey, worstKey, worstAvgKey){
+function renderTongxuHourly(elId, rows, refRows, avgRow, key, avgKey, worstKey, worstAvgKey){
   let html = '<table class="hourly-table"><thead><tr><th>序号</th><th class="left">乡镇</th>';
   for(let h=0;h<24;h++) html += `<th>${String(h).padStart(2,'0')}时</th>`;
   html += '<th>日均</th></tr></thead><tbody>';
@@ -728,6 +1353,14 @@ function renderTongxuHourly(elId, rows, avgRow, key, avgKey, worstKey, worstAvgK
     html += '<tr class="avg-row"><td>-</td><td class="left">均值</td>';
     avgRow[key].forEach(v=>{ html += `<td>${fmtVal(v)}</td>`; });
     html += `<td>${fmtVal(avgRow[avgKey])}</td></tr>`;
+  }
+  if($('chk-show-ref').checked && refRows && refRows.length){
+    html += `<tr class="ref-sep-row"><td colspan="27">周边及县城参照站点（不计入11乡镇均值与倒数排名）</td></tr>`;
+    refRows.forEach(r=>{
+      html += `<tr class="ref-row"><td>参${r.idx}</td><td class="left">${r.short}<span class="tag-ref">${r.tag}</span></td>`;
+      r[key].forEach(v=>{ html += `<td>${fmtVal(v)}</td>`; });
+      html += `<td><strong>${fmtVal(r[avgKey])}</strong></td></tr>`;
+    });
   }
   html += '</tbody></table>';
   $(elId).innerHTML = html;
@@ -782,7 +1415,235 @@ function exportChangzhiExcel(){
     .finally(()=>{ $('btn-cz-excel').disabled = false; });
 }
 
+// ---------------- Tab 2: 实时盯盘 · 气象溯源 · 预警巡检 ----------------
+let lastRtData = null;
+let curHourlyCat = 'tongxu_all';
+let rtTimer = null;
+
+function initThresholds(){
+  const p25 = localStorage.getItem('air_thr_pm25');
+  const p10 = localStorage.getItem('air_thr_pm10');
+  if(p25) $('thr-pm25').value = p25;
+  if(p10) $('thr-pm10').value = p10;
+}
+
+function saveThresholds(){
+  localStorage.setItem('air_thr_pm25', $('thr-pm25').value || '75');
+  localStorage.setItem('air_thr_pm10', $('thr-pm10').value || '150');
+  renderRealtime();
+}
+
+function setRtStatus(msg, cls=''){
+  const el = $('rt-status');
+  el.textContent = msg;
+  el.className = 'status-bar' + (cls ? ' '+cls : '');
+}
+
+function toggleAutoRefresh(){
+  if(rtTimer){ clearInterval(rtTimer); rtTimer = null; }
+  if($('chk-auto-rt').checked){
+    rtTimer = setInterval(()=>{
+      if($('panel-realtime').classList.contains('active')) loadRealtime();
+    }, 300000);
+  }
+}
+
+function loadRealtime(){
+  $('btn-rt-refresh').disabled = true;
+  setRtStatus('正在同步 5 分钟实时数据、气象五参数及最新整点 116 站数据...');
+  fetch('/api/realtime_overview')
+    .then(r=>r.json())
+    .then(d=>{
+      if(d.error){ setRtStatus('加载失败：'+d.error, 'err'); return; }
+      lastRtData = d;
+      setRtStatus(`已刷新（${d.fetched_at}）· 最新整点发布：${d.hour_time}`, 'ok');
+      renderRealtime();
+    })
+    .catch(e=> setRtStatus('请求异常：'+e, 'err'))
+    .finally(()=>{ $('btn-rt-refresh').disabled = false; });
+}
+
+function setHourlyCat(cat){
+  curHourlyCat = cat;
+  document.querySelectorAll('#rt-cat-pills .pill-btn').forEach(b=>{
+    b.classList.toggle('active', b.dataset.cat === cat);
+  });
+  renderHourlyBoard();
+}
+
+function renderRealtime(){
+  if(!lastRtData) return;
+  renderSummaryCards();
+  renderAlerts();
+  renderMinuteTable();
+  renderHourlyBoard();
+}
+
+function renderSummaryCards(){
+  const d = lastRtData;
+  const cz = d.changzhi || {};
+  const wx = d.weather || {};
+  const up = d.upwind || {};
+
+  const w25Badge = cz.tx_worst_pm25 ? `<span class="worst-rank">倒${cz.tx_worst_pm25}</span>` : '';
+  const w10Badge = cz.tx_worst_pm10 ? `<span class="worst-rank">倒${cz.tx_worst_pm10}</span>` : '';
+  const rankInfo = (cz.tx_rank_pm25 || cz.tx_rank_pm10)
+    ? `通许11乡镇顺位：PM2.5 第${cz.tx_rank_pm25 || '--'}名 · PM10 第${cz.tx_rank_pm10 || '--'}名`
+    : '暂无通许顺位';
+
+  let card1 = `<div class="stat-card self">
+    <div class="st-title"><span>长智镇最新整点状态</span><span class="st-time">${cz.rec_time || d.hour_time}</span></div>
+    <div class="metric-row">
+      <div class="metric-box"><div class="m-label">PM2.5</div><div class="m-val">${cz.pm25 ?? '--'}${w25Badge}</div></div>
+      <div class="metric-box"><div class="m-label">PM10</div><div class="m-val">${cz.pm10 ?? '--'}${w10Badge}</div></div>
+      <div class="metric-box"><div class="m-label">AQI</div><div class="m-val">${cz.aqi ?? '--'} <span class="aqi-pill ${cz.aqi_cls || 'aqi-none'}">${cz.aqi_level || '无'}</span></div></div>
+    </div>
+    <div class="diag-box">${rankInfo} · 首要污染物：<strong>${cz.primary || '无'}</strong></div>
+  </div>`;
+
+  let card2 = `<div class="stat-card wx">
+    <div class="st-title"><span>通许实时气象五参数</span><span class="st-time">${wx.wind_time || ''}</span></div>
+    <div class="metric-row">
+      <div class="metric-box"><div class="m-label">风向 (${wx.source_wind || ''})</div><div class="m-val">${wx.dir_label || '--'}</div></div>
+      <div class="metric-box"><div class="m-label">风速</div><div class="m-val">${wx.ws !== null && wx.ws !== undefined ? wx.ws + ' m/s' : '--'}</div></div>
+      <div class="metric-box"><div class="m-label">湿度</div><div class="m-val">${wx.hu !== null && wx.hu !== undefined ? wx.hu + '%' : '--'}</div></div>
+    </div>
+    <div class="diag-box">市区气温：<strong>${wx.ta !== null && wx.ta !== undefined ? wx.ta + ' ℃' : '--'}</strong> · 气压：<strong>${wx.pa !== null && wx.pa !== undefined ? wx.pa + ' hPa' : '--'}</strong>${wx.wd !== null && wx.wd !== undefined ? ` · 风向角 ${wx.wd}°` : ''}</div>
+  </div>`;
+
+  let chipsHtml = '';
+  (up.surround || []).forEach(s=>{
+    const cls = s.is_upwind ? 'compass-chip upwind-hit' : 'compass-chip';
+    chipsHtml += `<span class="${cls}">${s.dir}·${s.name.replace('通许','').replace('祥符','').replace('杞县','')}: ${s.pm25 ?? '--'}/${s.pm10 ?? '--'}</span>`;
+  });
+
+  let card3 = `<div class="stat-card upwind">
+    <div class="st-title"><span>上风向传输溯源（以长智镇为中心）</span><span class="st-time">${up.dir_label || ''}</span></div>
+    <div class="diag-box" style="margin-top:0">${up.diagnosis || ''}</div>
+    <div class="compass-grid">${chipsHtml}</div>
+  </div>`;
+
+  $('rt-summary-cards').innerHTML = card1 + card2 + card3;
+}
+
+function renderAlerts(){
+  const d = lastRtData;
+  const thr25 = parseFloat($('thr-pm25').value || '75');
+  const thr10 = parseFloat($('thr-pm10').value || '150');
+  const scope = $('alert-scope').value;
+  const inScope = (cat, isTx) => scope === 'all' || cat === 'tongxu_11' || cat === 'tongxu_ref' || isTx;
+
+  const exceeds = [];
+  d.hourly_stations.forEach(s=>{
+    if(!inScope(s.category, false)) return;
+    if((s.pm25 !== null && s.pm25 > thr25) || (s.pm10 !== null && s.pm10 > thr10)){
+      exceeds.push(`[整点] ${s.name}：PM2.5=${s.pm25 ?? '--'} / PM10=${s.pm10 ?? '--'}`);
+    }
+  });
+  d.minute_rt.forEach(s=>{
+    if(!inScope('minute_rt', s.is_tongxu)) return;
+    if((s.pm25 !== null && s.pm25 > thr25) || (s.pm10 !== null && s.pm10 > thr10)){
+      exceeds.push(`[5分钟] ${s.name}：PM2.5=${s.pm25 ?? '--'} / PM10=${s.pm10 ?? '--'}`);
+    }
+  });
+
+  const invs = d.anomalies.inversions.filter(x=>inScope(x.category, x.mn==='83'||x.mn==='85'));
+  const offs = d.anomalies.offlines.filter(x=>inScope(x.category, false));
+  const qcs = d.anomalies.qc_faults.filter(x=>scope==='all' || x.is_tongxu);
+
+  const listOrNone = (arr, formatter) => arr.length
+    ? `<ul class="alert-list">${arr.map(x=>`<li>${formatter(x)}</li>`).join('')}</ul>`
+    : '<div style="font-size:12px;color:#64748b">当前范围内无异常</div>';
+
+  $('rt-alerts').innerHTML = `
+    <div class="alert-col red">
+      <h3>超标告警 (${exceeds.length})</h3>
+      ${listOrNone(exceeds, x=>x)}
+    </div>
+    <div class="alert-col orange">
+      <h3>PM2.5 &gt; PM10 倒挂 (${invs.length})</h3>
+      ${listOrNone(invs, x=>`[${x.source}] ${x.name}：PM2.5=${x.pm25} &gt; PM10=${x.pm10}`)}
+    </div>
+    <div class="alert-col yellow">
+      <h3>断线缺测 / 仪器质控 (${offs.length + qcs.length})</h3>
+      ${listOrNone(
+        offs.map(x=>`[断线] ${x.name}（PM2.5/PM10均无数据）`).concat(qcs.map(x=>`[质控] ${x.name}：${x.issues.join('，')}`)),
+        x=>x
+      )}
+    </div>
+  `;
+}
+
+function renderMinuteTable(){
+  const rows = lastRtData.minute_rt || [];
+  if(!rows.length){ $('rt-minute-wrap').innerHTML = '<div class="empty">暂无 5 分钟实时数据</div>'; return; }
+  let html = '<table><thead><tr><th>站点</th><th>采集时间</th><th>PM2.5</th><th>PM10</th><th>O3</th><th>NO2</th><th>SO2</th><th>CO</th><th>风向/风速</th><th>湿度</th><th>质控状态</th></tr></thead><tbody>';
+  rows.forEach(r=>{
+    const cls = r.is_tongxu ? ' class="self-row"' : '';
+    const badges = [];
+    if(r.inversion) badges.push('<span class="badge-inv">倒挂</span>');
+    r.qc_issues.forEach(q=>badges.push(`<span class="badge-warn">${q}</span>`));
+    if(!badges.length) badges.push('<span class="badge-ok">正常</span>');
+    const windStr = (r.ws !== null || r.wd !== null) ? `${r.dir_label} ${r.ws ?? '--'}m/s` : '--';
+    html += `<tr${cls}>
+      <td class="left">${r.name}${r.is_tongxu ? '<span class="tag-self">通许</span>' : ''}</td>
+      <td>${r.rec_time}</td>
+      <td><strong>${fmtVal(r.pm25)}</strong></td>
+      <td><strong>${fmtVal(r.pm10)}</strong></td>
+      <td>${fmtVal(r.o3)}</td><td>${fmtVal(r.no2)}</td><td>${fmtVal(r.so2)}</td><td>${fmtVal(r.co)}</td>
+      <td>${windStr}</td>
+      <td>${r.hu !== null ? r.hu + '%' : '--'}</td>
+      <td>${badges.join(' ')}</td>
+    </tr>`;
+  });
+  html += '</tbody></table>';
+  $('rt-minute-wrap').innerHTML = html;
+}
+
+function renderHourlyBoard(){
+  const d = lastRtData;
+  if(!d) return;
+  let rows = d.hourly_stations || [];
+  if(curHourlyCat === 'tongxu_all'){
+    rows = rows.filter(r=>r.category === 'tongxu_11' || r.category === 'tongxu_ref');
+  }else if(curHourlyCat !== 'all'){
+    rows = rows.filter(r=>r.category === curHourlyCat);
+  }
+  if(!rows.length){ $('rt-hourly-wrap').innerHTML = '<div class="empty">当前分类暂无站点数据</div>'; return; }
+
+  const catLabels = {tongxu_11:'通许考核', tongxu_ref:'参照站点', county_town_park:'城关/园区', urban_other:'市区/乡办'};
+  let html = '<table><thead><tr><th>MN</th><th class="left">站点名称</th><th>分类</th><th>AQI</th><th>首要污染物</th><th>PM2.5</th><th>PM10</th><th>O3(1H/8H)</th><th>NO2</th><th>SO2</th><th>CO</th><th>状态</th></tr></thead><tbody>';
+  rows.forEach(r=>{
+    const cls = r.is_self ? ' class="self-row"' : '';
+    const badges = [];
+    if(r.tx_worst_pm25) badges.push(`<span class="worst-rank">2.5倒${r.tx_worst_pm25}</span>`);
+    if(r.tx_worst_pm10) badges.push(`<span class="worst-rank">10倒${r.tx_worst_pm10}</span>`);
+    if(r.inversion) badges.push('<span class="badge-inv">倒挂</span>');
+    if(r.offline) badges.push('<span class="badge-warn">断线</span>');
+    if(!badges.length) badges.push('<span class="badge-ok">正常</span>');
+    const o3Str = (r.o3_1h !== null || r.o3_8h !== null) ? `${r.o3_1h ?? '--'} / ${r.o3_8h ?? '--'}` : '';
+    html += `<tr${cls}>
+      <td>${r.mn}</td>
+      <td class="left">${r.name}${r.is_self ? '<span class="tag-self">本站</span>' : ''}</td>
+      <td>${catLabels[r.category] || ''}</td>
+      <td>${r.aqi !== null ? `${r.aqi} <span class="aqi-pill ${r.aqi_cls}">${r.aqi_level}</span>` : ''}</td>
+      <td>${r.primary}</td>
+      <td><strong>${fmtVal(r.pm25)}</strong></td>
+      <td><strong>${fmtVal(r.pm10)}</strong></td>
+      <td>${o3Str}</td>
+      <td>${fmtVal(r.no2)}</td>
+      <td>${fmtVal(r.so2)}</td>
+      <td>${fmtVal(r.co)}</td>
+      <td>${badges.join(' ')}</td>
+    </tr>`;
+  });
+  html += '</tbody></table>';
+  $('rt-hourly-wrap').innerHTML = html;
+}
+
 initDailyDate();
+initThresholds();
+toggleAutoRefresh();
 </script>
 </body>
 </html>
@@ -839,6 +1700,13 @@ class Handler(BaseHTTPRequestHandler):
             force = qs.get("force", ["0"])[0] in ("1", "true", "True")
             try:
                 self._send_json(build_daily_response(date_str, force=force))
+            except Exception as e:
+                self._send_json({"error": str(e)}, 500)
+            return
+
+        if path == "/api/realtime_overview":
+            try:
+                self._send_json(build_realtime_overview())
             except Exception as e:
                 self._send_json({"error": str(e)}, 500)
             return

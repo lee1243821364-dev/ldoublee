@@ -8,3 +8,6 @@ logs/
 .pids/
 __pycache__/
 .DS_Store
+2_base_apk/
+http_raw.txt
+http_2raw.txt

@@ -54,8 +54,14 @@ stop_services() {
     fi
     rm -f "$f"
   done
-  pkill -f "启动开封空气统计.command" 2>/dev/null || true
-  pkill -f "全市周月排名统计.command" 2>/dev/null || true
+  for f in "$PID_DIR"/*.py.pid; do
+    [ -f "$f" ] || continue
+    pid="$(cat "$f" 2>/dev/null || true)"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+    fi
+    rm -f "$f"
+  done
   echo "已停止全部空气质量统计服务。"
 }
 
@@ -66,7 +72,10 @@ start_watchdog() {
   nohup bash -c '
     while true; do
       echo "[$(date "+%Y-%m-%d %H:%M:%S")] 启动 '"$name"' ..." >> "'"$logfile"'"
-      NO_BROWSER=1 python3 "'"$script"'" >> "'"$logfile"'" 2>&1
+      NO_BROWSER=1 python3 "'"$script"'" >> "'"$logfile"'" 2>&1 &
+      PY_PID=$!
+      echo "$PY_PID" > "'"$PID_DIR/${name}.py.pid"'"
+      wait "$PY_PID"
       echo "[$(date "+%Y-%m-%d %H:%M:%S")] '"$name"' 已退出，5秒后自动重启..." >> "'"$logfile"'"
       sleep 5
     done
@@ -87,8 +96,13 @@ start_git_autosync() {
           echo "[$(date "+%Y-%m-%d %H:%M:%S")] 检测到远程更新 ($LOCAL -> $REMOTE)，正在拉取..." >> "'"$logfile"'"
           if git pull --ff-only origin main >> "'"$logfile"'" 2>&1; then
             echo "[$(date "+%Y-%m-%d %H:%M:%S")] 更新成功，正在重启 8088/8090 服务..." >> "'"$logfile"'"
-            pkill -f "启动开封空气统计.command" 2>/dev/null || true
-            pkill -f "全市周月排名统计.command" 2>/dev/null || true
+            for pf in "'"$PID_DIR"'"/*.py.pid; do
+              [ -f "$pf" ] || continue
+              pid="$(cat "$pf" 2>/dev/null || true)"
+              if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+                kill "$pid" 2>/dev/null || true
+              fi
+            done
           else
             echo "[$(date "+%Y-%m-%d %H:%M:%S")] git pull 失败，请检查同步日志。" >> "'"$logfile"'"
           fi
