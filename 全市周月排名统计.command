@@ -4,11 +4,11 @@
 开封市乡镇空气日报数据 · 按月导出与周月排名（端口 8090）
 ================================================================
 单文件 Python + 内置 ThreadingHTTPServer + 网页
-数据范围：开封市 71 个乡镇（固定顺序，按县区分组）
+数据范围：开封市 71 个乡镇（固定顺序）
 功能：
-  1. 按月日报：选某年某月，展示 71 乡镇每日 PM2.5 / PM10 日报整数（缺数据填 0），支持补全与导出 Excel
-  2. 月排名（71乡镇）：PM2.5绝对值排名×0.4 + PM10绝对值排名×0.4 + PM2.5改善率排名×0.2，支持导出 Excel
-  3. 周排名（71乡镇）：按今年自然周（周日~周六）对比去年同月同日，PM2.5绝对值排名×0.6 + PM2.5改善率排名×0.4，支持导出 Excel
+  1. 按月日报：选某年某月，展示去年与今年每日 PM2.5（含两年均值）与今年每日 PM10（含均值），支持补全与导出 3-Sheet Excel
+  2. 月排名（71乡镇）：PM10绝对值排名×0.4 + PM2.5绝对值排名×0.4 + 同期PM2.5变化率(今年/去年)排名×0.2，支持导出 3-Sheet Excel
+  3. 周排名（71乡镇）：按今年自然周（周日~周六）对比去年同月同日，同一公式计算并支持导出 3-Sheet Excel
 ================================================================
 """
 import concurrent.futures
@@ -145,7 +145,7 @@ SYNC_LOCK = threading.Lock()
 
 # ================= 工具函数 =================
 def to_int_zero(value):
-    """转整数；0 / 空 / 非正数 一律视为无数据，日报矩阵填 0。"""
+    """转整数；0 / 空 / 非正数 一律视为 0（缺测当天填 0）。"""
     if value is None or value == "":
         return 0
     try:
@@ -155,25 +155,19 @@ def to_int_zero(value):
         return 0
 
 
-def to_pos_int(value):
-    """排名计算用：0 / 空 / 非正数 视为无数据（返回 None）。"""
-    v = to_int_zero(value)
-    return v if v > 0 else None
-
-
 def days_in_month(year, month):
     if month == 12:
         return 31
     return (datetime.date(year, month + 1, 1) - datetime.date(year, month, 1)).days
 
 
-def month_dates(year, month):
+def month_date_objs(year, month):
     nd = days_in_month(year, month)
-    return [f"{year:04d}-{month:02d}-{d:02d}" for d in range(1, nd + 1)]
+    return [datetime.date(year, month, d) for d in range(1, nd + 1)]
 
 
 def same_md_last_year(dt):
-    """去年同月同日（非自然周）；若为闰年 2/29 且去年无 2/29 则返回 None。"""
+    """去年同月同日；若为闰年 2/29 且去年无 2/29 则返回 None。"""
     try:
         return datetime.date(dt.year - 1, dt.month, dt.day)
     except ValueError:
@@ -184,7 +178,6 @@ def list_year_weeks(year):
     """返回某年所有自然周（周日为第一天，周日~周六）。"""
     jan1 = datetime.date(year, 1, 1)
     dec31 = datetime.date(year, 12, 31)
-    # weekday(): Mon=0..Sat=5, Sun=6 -> 距本周日的天数 = (weekday + 1) % 7
     cur_sun = jan1 - datetime.timedelta(days=(jan1.weekday() + 1) % 7)
     weeks = []
     w = 1
@@ -208,15 +201,23 @@ def week_dates_from_start(start_str):
     return [sun + datetime.timedelta(days=i) for i in range(7)]
 
 
+def calc_excel_avg(vals):
+    """与 Excel =AVERAGE(...) 完全一致：跳过空白(None)，包含 0，保留完整浮点精度。"""
+    valid = [v for v in vals if v is not None]
+    if not valid:
+        return None
+    return sum(valid) / len(valid)
+
+
 def calc_comp_rank(value_map, ascending=True):
-    """标准竞争排名（1, 1, 3...），None 不参与排名。"""
+    """与 Excel RANK(..., 1) 一致：标准竞争排名（1, 1, 3...），None 不参与排名。"""
     valid = [(k, v) for k, v in value_map.items() if v is not None]
     valid.sort(key=lambda x: x[1], reverse=not ascending)
     ranks = {}
     prev_val = None
     prev_rank = 0
     for idx, (k, v) in enumerate(valid, start=1):
-        if prev_val is not None and abs(v - prev_val) < 1e-9:
+        if prev_val is not None and abs(v - prev_val) < 1e-11:
             ranks[k] = prev_rank
         else:
             ranks[k] = idx
@@ -225,18 +226,18 @@ def calc_comp_rank(value_map, ascending=True):
     return ranks
 
 
-def calc_improve_rate(cur_val, prev_val):
-    """改善率 = (今年 - 去年) / 去年；去年缺失或为 0 返回 None。"""
+def calc_ratio(cur_val, prev_val):
+    """同期对比变化率 = 今年均值 / 去年均值（如 20.2 / 61.57 ≈ 33%，越小越靠前）。"""
     if cur_val is None or prev_val is None or prev_val <= 0:
         return None
-    return (cur_val - prev_val) / prev_val
+    return cur_val / prev_val
 
 
-def avg_valid(vals):
-    valid = [v for v in vals if v is not None]
-    if not valid:
+def excel_round_half_up(num):
+    """按 Excel 常规整数显示四舍五入（0.5 向上取整）。"""
+    if num is None:
         return None
-    return round(sum(valid) / len(valid), 2)
+    return int(num + 0.5) if num >= 0 else -int(-num + 0.5)
 
 
 # ================= SOAP 日报接口 =================
@@ -352,545 +353,546 @@ def fetch_and_save_day(date_str, force=False):
     return None
 
 
-# ================= 1. 按月日报矩阵 =================
-def build_month_data(year, month):
-    dates = month_dates(year, month)
-    today = datetime.date.today()
-    nd = len(dates)
-    max_day = min(nd, today.day) if (year == today.year and month == today.month) else (0 if datetime.date(year, month, 1) > today else nd)
-
-    day_map = {}
-    missing_dates = []
-    for idx, d in enumerate(dates, start=1):
-        cached = load_day(d)
-        if cached:
-            day_map[d] = cached
-        elif idx <= max_day:
-            missing_dates.append(d)
-
-    day_labels = [int(d.split("-")[2]) for d in dates]
-    rows = []
-    seq = 0
-    last_county = None
-    for st in ALL_STATIONS:
-        county = st["county"]
-        if county != last_county:
-            rows.append({"name": county, "isCountyHead": True})
-            last_county = county
-        seq += 1
-        mn = st["mn"]
-        pm25 = [to_int_zero(day_map[d].get(mn, {}).get("pm25")) if d in day_map else 0 for d in dates]
-        pm10 = [to_int_zero(day_map[d].get(mn, {}).get("pm10")) if d in day_map else 0 for d in dates]
-        rows.append({
-            "idx": seq,
-            "mn": mn,
-            "name": st["name"],
-            "pm25": pm25,
-            "pm10": pm10,
-            "isCountyHead": False,
-        })
-
-    return {
-        "year": year,
-        "month": month,
-        "title": f"开封市乡镇空气日报数据（{year}年{month}月）",
-        "days": day_labels,
-        "rows": rows,
-        "fetched_days": len(day_map),
-        "total_days": len(dates),
-        "missing_days": len(missing_dates),
-        "missing_dates": missing_dates,
-    }
-
-
-def build_month_daily_xlsx(month_data):
-    if openpyxl is None:
-        raise RuntimeError("缺少 openpyxl 库，请运行: python3 -m pip install --user openpyxl")
-
-    days = month_data["days"]
-    title = month_data["title"]
-    rows = month_data["rows"]
-
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "按月日报"
-
-    thin = Side(style="thin", color="BFBFBF")
-    border = Border(left=thin, right=thin, top=thin, bottom=thin)
-    center = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    left = Alignment(horizontal="left", vertical="center")
-
-    head_fill = PatternFill("solid", fgColor="1F3A5F")
-    head_font = Font(name="Microsoft YaHei", bold=True, color="FFFFFF", size=10)
-    pm25_fill = PatternFill("solid", fgColor="DDEBF7")
-    pm10_fill = PatternFill("solid", fgColor="FCE4D6")
-    county_fill = PatternFill("solid", fgColor="DFE7F0")
-    county_font = Font(name="Microsoft YaHei", bold=True, size=10)
-    bold_font = Font(name="Microsoft YaHei", bold=True, size=10)
-    norm_font = Font(name="Microsoft YaHei", size=10)
-
-    ncols = 2 + len(days) * 2
-    pm25_start = 3
-    pm10_start = 3 + len(days)
-
-    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncols)
-    c = ws.cell(row=1, column=1, value=title)
-    c.font = Font(name="Microsoft YaHei", bold=True, size=14)
-    c.alignment = center
-    ws.row_dimensions[1].height = 28
-
-    ws.merge_cells(start_row=2, start_column=1, end_row=3, end_column=1)
-    ws.merge_cells(start_row=2, start_column=2, end_row=3, end_column=2)
-    for col_i, label in ((1, "序号"), (2, "乡镇")):
-        cell = ws.cell(row=2, column=col_i, value=label)
-        cell.font = head_font
-        cell.fill = head_fill
-        cell.alignment = center
-        ws.cell(row=2, column=col_i).border = border
-        ws.cell(row=3, column=col_i).border = border
-
-    ws.merge_cells(start_row=2, start_column=pm25_start, end_row=2, end_column=pm25_start + len(days) - 1)
-    ws.merge_cells(start_row=2, start_column=pm10_start, end_row=2, end_column=pm10_start + len(days) - 1)
-
-    cp25 = ws.cell(row=2, column=pm25_start, value="PM2.5（μg/m³）")
-    cp25.font = bold_font
-    cp25.fill = pm25_fill
-    cp25.alignment = center
-    cp10 = ws.cell(row=2, column=pm10_start, value="PM10（μg/m³）")
-    cp10.font = bold_font
-    cp10.fill = pm10_fill
-    cp10.alignment = center
-
-    for i, d in enumerate(days):
-        ws.cell(row=2, column=pm25_start + i).border = border
-        ws.cell(row=2, column=pm25_start + i).fill = pm25_fill
-        c25 = ws.cell(row=3, column=pm25_start + i, value=d)
-        c25.font = bold_font
-        c25.fill = pm25_fill
-        c25.alignment = center
-        c25.border = border
-
-        ws.cell(row=2, column=pm10_start + i).border = border
-        ws.cell(row=2, column=pm10_start + i).fill = pm10_fill
-        c10 = ws.cell(row=3, column=pm10_start + i, value=d)
-        c10.font = bold_font
-        c10.fill = pm10_fill
-        c10.alignment = center
-        c10.border = border
-
-    ws.row_dimensions[2].height = 22
-    ws.row_dimensions[3].height = 20
-
-    r = 4
-    for row in rows:
-        ws.row_dimensions[r].height = 19
-        if row.get("isCountyHead"):
-            ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=ncols)
-            cell = ws.cell(row=r, column=1, value=row["name"])
-            cell.font = county_font
-            cell.alignment = left
-            for col_i in range(1, ncols + 1):
-                c_bg = ws.cell(row=r, column=col_i)
-                c_bg.fill = county_fill
-                c_bg.border = border
-            r += 1
-            continue
-
-        c_idx = ws.cell(row=r, column=1, value=row["idx"])
-        c_idx.font = norm_font
-        c_idx.alignment = center
-        c_idx.border = border
-
-        c_name = ws.cell(row=r, column=2, value=row["name"])
-        c_name.font = norm_font
-        c_name.alignment = left
-        c_name.border = border
-
-        for i, v in enumerate(row["pm25"]):
-            cell = ws.cell(row=r, column=pm25_start + i, value=v)
-            cell.font = norm_font
-            cell.alignment = center
-            cell.border = border
-        for i, v in enumerate(row["pm10"]):
-            cell = ws.cell(row=r, column=pm10_start + i, value=v)
-            cell.font = norm_font
-            cell.alignment = center
-            cell.border = border
-        r += 1
-
-    ws.column_dimensions["A"].width = 5.5
-    ws.column_dimensions["B"].width = 14
-    for col_i in range(3, ncols + 1):
-        ws.column_dimensions[get_column_letter(col_i)].width = 4.6
-
-    ws.freeze_panes = "C4"
-
-    filename = f"开封市乡镇空气日报数据_{month_data['year']}年{month_data['month']}月.xlsx"
-    out_path = os.path.join(CITY_EXCEL_OUT_DIR, filename)
-    wb.save(out_path)
-
-    buf = BytesIO()
-    wb.save(buf)
-    return out_path, filename, buf.getvalue()
-
-
-# ================= 2. 全市 71 乡镇月排名 =================
-def build_month_ranking_data(year, month):
+# ================= 核心计算引擎（月/周完全统一） =================
+def build_period_data(cur_dts, prev_dts, cur_year, prev_year, period_label, rank_sheet_name):
     """
-    月排名公式（71 乡镇）：
-      综合分 = PM2.5绝对值排名 × 0.4 + PM10绝对值排名 × 0.4 + PM2.5改善率排名 × 0.2
-    以按月日报数据为准，整月按有效天数求日均；对比去年同月同口径日号。
+    统一构造某个统计周期（整月或自然周）的全部数据：
+      - pm25_daily: 去年每日 + 今年每日 + 今年均值 + 去年均值
+      - pm10_daily: 今年每日 + 今年均值
+      - ranking: 71 乡镇排名（PM10绝对值排序*0.4 + PM2.5绝对值排序*0.4 + 同期PM2.5对比[今年/去年]排序*0.2）
     """
     today = datetime.date.today()
-    nd = days_in_month(year, month)
-    max_day = min(nd, today.day) if (year == today.year and month == today.month) else (0 if datetime.date(year, month, 1) > today else nd)
 
     cur_map = {}
     missing_cur = []
-    for d in range(1, nd + 1):
-        ds = f"{year:04d}-{month:02d}-{d:02d}"
-        cached = load_day(ds)
-        if cached:
-            cur_map[d] = cached
-        elif d <= max_day:
-            missing_cur.append(ds)
-
-    prev_year = year - 1
-    prev_nd = days_in_month(prev_year, month)
-    # 若本月未结束，去年只取今年已有数据的相同日号（保证同口径）；若本月已结束则整月对比
-    if year == today.year and month == today.month:
-        compare_days = [d for d in sorted(cur_map.keys()) if d <= prev_nd]
-        prev_target_days = list(range(1, min(max_day, prev_nd) + 1))
-    else:
-        compare_days = list(range(1, prev_nd + 1))
-        prev_target_days = compare_days
-
-    prev_map = {}
-    missing_prev = []
-    for d in prev_target_days:
-        pds = f"{prev_year:04d}-{month:02d}-{d:02d}"
-        cached = load_day(pds)
-        if cached:
-            prev_map[d] = cached
-        else:
-            missing_prev.append(pds)
-
-    cur_pm25 = {}
-    cur_pm10 = {}
-    prev_pm25 = {}
-    imp_pm25 = {}
-
-    for st in ALL_STATIONS:
-        mn = st["mn"]
-        c25 = avg_valid([to_pos_int(cur_map[d].get(mn, {}).get("pm25")) for d in cur_map])
-        c10 = avg_valid([to_pos_int(cur_map[d].get(mn, {}).get("pm10")) for d in cur_map])
-        p25 = avg_valid([to_pos_int(prev_map[d].get(mn, {}).get("pm25")) for d in compare_days if d in prev_map])
-        cur_pm25[mn] = c25
-        cur_pm10[mn] = c10
-        prev_pm25[mn] = p25
-        imp_pm25[mn] = calc_improve_rate(c25, p25)
-
-    r_pm25 = calc_comp_rank(cur_pm25, ascending=True)
-    r_pm10 = calc_comp_rank(cur_pm10, ascending=True)
-    r_imp25 = calc_comp_rank(imp_pm25, ascending=True)
-
-    scores = {}
-    for st in ALL_STATIONS:
-        mn = st["mn"]
-        a25 = r_pm25.get(mn)
-        a10 = r_pm10.get(mn)
-        ai25 = r_imp25.get(mn)
-        if a25 is not None and a10 is not None and ai25 is not None:
-            scores[mn] = round(a25 * 0.4 + a10 * 0.4 + ai25 * 0.2, 2)
-        elif a25 is not None and a10 is not None:
-            scores[mn] = round((a25 * 0.4 + a10 * 0.4) / 0.8, 2)
-        else:
-            scores[mn] = None
-
-    r_final = calc_comp_rank(scores, ascending=True)
-
-    rows = []
-    for st in ALL_STATIONS:
-        mn = st["mn"]
-        rows.append({
-            "mn": mn,
-            "county": st["county"],
-            "name": st["name"],
-            "is_self": mn == SELF_MN,
-            "final_rank": r_final.get(mn),
-            "score": scores[mn],
-            "pm25": cur_pm25[mn],
-            "rank_pm25": r_pm25.get(mn),
-            "prev_pm25": prev_pm25[mn],
-            "imp_pm25": round(imp_pm25[mn] * 100, 2) if imp_pm25[mn] is not None else None,
-            "rank_imp_pm25": r_imp25.get(mn),
-            "pm10": cur_pm10[mn],
-            "rank_pm10": r_pm10.get(mn),
-        })
-    rows.sort(key=lambda x: (x["final_rank"] if x["final_rank"] is not None else 999, x["mn"]))
-
-    return {
-        "year": year,
-        "month": month,
-        "prev_year": prev_year,
-        "title": f"开封市71乡镇 {year}年{month}月 空气质量月排名",
-        "cur_days": len(cur_map),
-        "total_days": nd,
-        "prev_days": len([d for d in compare_days if d in prev_map]),
-        "prev_target_days": len(compare_days),
-        "missing_cur": missing_cur,
-        "missing_prev": missing_prev,
-        "rows": rows,
-    }
-
-
-def build_month_ranking_xlsx(data):
-    if openpyxl is None:
-        raise RuntimeError("缺少 openpyxl 库，请运行: python3 -m pip install --user openpyxl")
-
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "月排名"
-
-    thin = Side(style="thin", color="BFBFBF")
-    border = Border(left=thin, right=thin, top=thin, bottom=thin)
-    center = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    left = Alignment(horizontal="left", vertical="center")
-    hdr_fill = PatternFill("solid", fgColor="1F3A5F")
-    hdr_font = Font(name="Microsoft YaHei", bold=True, color="FFFFFF", size=10)
-    self_fill = PatternFill("solid", fgColor="FFF3CD")
-    self_font = Font(name="Microsoft YaHei", bold=True, color="8A4B00", size=10)
-    norm_font = Font(name="Microsoft YaHei", size=10)
-
-    headers = [
-        "最终排名", "县区", "乡镇", "综合分",
-        "PM2.5均值", "PM2.5绝对名次",
-        "PM10均值", "PM10绝对名次",
-        "去年同月PM2.5", "PM2.5改善率", "PM2.5改善名次",
-    ]
-    ncols = len(headers)
-    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncols)
-    t = ws.cell(row=1, column=1, value=data["title"])
-    t.font = Font(name="Microsoft YaHei", bold=True, size=14)
-    t.alignment = center
-    ws.row_dimensions[1].height = 28
-
-    for ci, h in enumerate(headers, start=1):
-        c = ws.cell(row=2, column=ci, value=h)
-        c.font = hdr_font
-        c.fill = hdr_fill
-        c.alignment = center
-        c.border = border
-    ws.row_dimensions[2].height = 22
-
-    for ri, row in enumerate(data["rows"], start=3):
-        vals = [
-            row["final_rank"] if row["final_rank"] is not None else "",
-            row["county"],
-            row["name"],
-            row["score"] if row["score"] is not None else "",
-            row["pm25"] if row["pm25"] is not None else "",
-            row["rank_pm25"] if row["rank_pm25"] is not None else "",
-            row["pm10"] if row["pm10"] is not None else "",
-            row["rank_pm10"] if row["rank_pm10"] is not None else "",
-            row["prev_pm25"] if row["prev_pm25"] is not None else "",
-            f"{row['imp_pm25']:+.2f}%" if row["imp_pm25"] is not None else "",
-            row["rank_imp_pm25"] if row["rank_imp_pm25"] is not None else "",
-        ]
-        ws.row_dimensions[ri].height = 20
-        for ci, v in enumerate(vals, start=1):
-            c = ws.cell(row=ri, column=ci, value=v)
-            c.alignment = left if ci == 3 else center
-            c.border = border
-            c.font = self_font if row["is_self"] else norm_font
-            if row["is_self"]:
-                c.fill = self_fill
-
-    for ci, w in enumerate([10, 9, 15, 9, 11, 13, 11, 13, 14, 12, 13], start=1):
-        ws.column_dimensions[get_column_letter(ci)].width = w
-    ws.freeze_panes = "D3"
-
-    filename = f"开封市71乡镇月排名_{data['year']}年{data['month']}月.xlsx"
-    out_path = os.path.join(CITY_EXCEL_OUT_DIR, filename)
-    wb.save(out_path)
-    buf = BytesIO()
-    wb.save(buf)
-    return out_path, filename, buf.getvalue()
-
-
-# ================= 3. 全市 71 乡镇周排名 =================
-def build_week_ranking_data(start_str):
-    """
-    2.5 周排名公式（71 乡镇）：
-      综合分 = PM2.5绝对值排名 × 0.6 + PM2.5改善率排名 × 0.4
-    周定义：今年自然周（周日为第一天，周日~周六共 7 天）。
-    去年同期：去年同月同日的对应每一天（而非去年自然周）。
-    """
-    today = datetime.date.today()
-    week_dts = week_dates_from_start(start_str)
-    mon_str = week_dts[0].strftime("%Y-%m-%d")
-    sun_str = week_dts[-1].strftime("%Y-%m-%d")
-
-    cur_map = {}
-    missing_cur = []
-    for dt in week_dts:
+    for dt in cur_dts:
         ds = dt.strftime("%Y-%m-%d")
         cached = load_day(ds)
         if cached:
-            cur_map[dt] = cached
+            cur_map[ds] = cached
         elif dt <= today:
             missing_cur.append(ds)
 
-    # 去年同月同日：若本周未结束，只对比今年已有数据（或 <= 今天）的对应同月同日
-    if week_dts[-1] >= today:
-        active_dts = [dt for dt in week_dts if dt in cur_map]
-        target_prev_dts = [same_md_last_year(dt) for dt in week_dts if dt <= today]
-    else:
-        active_dts = list(week_dts)
-        target_prev_dts = [same_md_last_year(dt) for dt in week_dts]
-
-    prev_dts_for_calc = [same_md_last_year(dt) for dt in active_dts]
-    prev_dts_for_calc = [p for p in prev_dts_for_calc if p is not None]
-    target_prev_dts = [p for p in target_prev_dts if p is not None]
-
     prev_map = {}
     missing_prev = []
-    for pdt in target_prev_dts:
+    for pdt in prev_dts:
+        if pdt is None:
+            continue
         pds = pdt.strftime("%Y-%m-%d")
         cached = load_day(pds)
         if cached:
-            prev_map[pdt] = cached
-        else:
+            prev_map[pds] = cached
+        elif pdt <= today:
             missing_prev.append(pds)
 
-    cur_pm25 = {}
-    prev_pm25 = {}
-    imp_pm25 = {}
-    for st in ALL_STATIONS:
-        mn = st["mn"]
-        c25 = avg_valid([to_pos_int(cur_map[dt].get(mn, {}).get("pm25")) for dt in cur_map])
-        p25 = avg_valid([to_pos_int(prev_map[pdt].get(mn, {}).get("pm25")) for pdt in prev_dts_for_calc if pdt in prev_map])
-        cur_pm25[mn] = c25
-        prev_pm25[mn] = p25
-        imp_pm25[mn] = calc_improve_rate(c25, p25)
+    cur_date_strs = [dt.strftime("%Y-%m-%d") for dt in cur_dts]
+    prev_date_strs = [pdt.strftime("%Y-%m-%d") if pdt else None for pdt in prev_dts]
 
-    r_pm25 = calc_comp_rank(cur_pm25, ascending=True)
-    r_imp25 = calc_comp_rank(imp_pm25, ascending=True)
+    pm25_daily_rows = []
+    pm10_daily_rows = []
+
+    cur_pm25_raw = {}
+    cur_pm10_raw = {}
+    prev_pm25_raw = {}
+    ratio_raw = {}
+
+    for idx, st in enumerate(ALL_STATIONS, start=1):
+        mn = st["mn"]
+        is_self = mn == SELF_MN
+
+        p25_prev_vals = [
+            to_int_zero(prev_map[pds].get(mn, {}).get("pm25")) if (pds and pds in prev_map) else None
+            for pds in prev_date_strs
+        ]
+        p25_cur_vals = [
+            to_int_zero(cur_map[ds].get(mn, {}).get("pm25")) if ds in cur_map else None
+            for ds in cur_date_strs
+        ]
+        p10_cur_vals = [
+            to_int_zero(cur_map[ds].get(mn, {}).get("pm10")) if ds in cur_map else None
+            for ds in cur_date_strs
+        ]
+
+        c25_avg = calc_excel_avg(p25_cur_vals)
+        p25_avg = calc_excel_avg(p25_prev_vals)
+        c10_avg = calc_excel_avg(p10_cur_vals)
+
+        cur_pm25_raw[mn] = c25_avg
+        cur_pm10_raw[mn] = c10_avg
+        prev_pm25_raw[mn] = p25_avg
+        ratio_raw[mn] = calc_ratio(c25_avg, p25_avg)
+
+        pm25_daily_rows.append({
+            "idx": idx,
+            "mn": mn,
+            "county": st["county"],
+            "name": st["name"],
+            "is_self": is_self,
+            "prev_vals": p25_prev_vals,
+            "cur_vals": p25_cur_vals,
+            "cur_avg": round(c25_avg, 2) if c25_avg is not None else None,
+            "cur_avg_int": excel_round_half_up(c25_avg),
+            "prev_avg": round(p25_avg, 2) if p25_avg is not None else None,
+            "prev_avg_int": excel_round_half_up(p25_avg),
+        })
+
+        pm10_daily_rows.append({
+            "idx": idx,
+            "mn": mn,
+            "county": st["county"],
+            "name": st["name"],
+            "is_self": is_self,
+            "cur_vals": p10_cur_vals,
+            "cur_avg": round(c10_avg, 2) if c10_avg is not None else None,
+            "cur_avg_int": excel_round_half_up(c10_avg),
+        })
+
+    # 竞争排名（升序：数值越小排第 1）
+    r_pm10 = calc_comp_rank(cur_pm10_raw, ascending=True)
+    r_pm25 = calc_comp_rank(cur_pm25_raw, ascending=True)
+    r_ratio = calc_comp_rank(ratio_raw, ascending=True)
 
     scores = {}
     for st in ALL_STATIONS:
         mn = st["mn"]
+        a10 = r_pm10.get(mn)
         a25 = r_pm25.get(mn)
-        ai25 = r_imp25.get(mn)
-        if a25 is not None and ai25 is not None:
-            scores[mn] = round(a25 * 0.6 + ai25 * 0.4, 2)
-        elif a25 is not None:
-            scores[mn] = round(float(a25), 2)
+        ar = r_ratio.get(mn)
+        if a10 is not None and a25 is not None and ar is not None:
+            scores[mn] = round(a10 * 0.4 + a25 * 0.4 + ar * 0.2, 2)
+        elif a10 is not None and a25 is not None:
+            scores[mn] = round((a10 * 0.4 + a25 * 0.4) / 0.8, 2)
         else:
             scores[mn] = None
 
     r_final = calc_comp_rank(scores, ascending=True)
 
-    rows = []
-    for st in ALL_STATIONS:
+    ranking_rows = []
+    for idx, st in enumerate(ALL_STATIONS, start=1):
         mn = st["mn"]
-        rows.append({
+        c10 = cur_pm10_raw[mn]
+        c25 = cur_pm25_raw[mn]
+        p25 = prev_pm25_raw[mn]
+        rt = ratio_raw[mn]
+        ranking_rows.append({
+            "idx": idx,
             "mn": mn,
             "county": st["county"],
             "name": st["name"],
             "is_self": mn == SELF_MN,
-            "final_rank": r_final.get(mn),
-            "score": scores[mn],
-            "pm25": cur_pm25[mn],
+            "pm10": round(c10, 2) if c10 is not None else None,
+            "pm10_1dp": round(c10, 1) if c10 is not None else None,
+            "rank_pm10": r_pm10.get(mn),
+            "pm25": round(c25, 2) if c25 is not None else None,
+            "pm25_1dp": round(c25, 1) if c25 is not None else None,
             "rank_pm25": r_pm25.get(mn),
-            "prev_pm25": prev_pm25[mn],
-            "imp_pm25": round(imp_pm25[mn] * 100, 2) if imp_pm25[mn] is not None else None,
-            "rank_imp_pm25": r_imp25.get(mn),
+            "prev_pm25": round(p25, 2) if p25 is not None else None,
+            "prev_pm25_1dp": round(p25, 1) if p25 is not None else None,
+            "ratio": rt,
+            "ratio_pct": excel_round_half_up(rt * 100) if rt is not None else None,
+            "rank_ratio": r_ratio.get(mn),
+            "score": scores[mn],
+            "final_rank": r_final.get(mn),
         })
-    rows.sort(key=lambda x: (x["final_rank"] if x["final_rank"] is not None else 999, x["mn"]))
-
-    prev_start_str = same_md_last_year(week_dts[0])
-    prev_end_str = same_md_last_year(week_dts[-1])
-    prev_range = f"{prev_start_str.strftime('%Y-%m-%d') if prev_start_str else ''} ~ {prev_end_str.strftime('%Y-%m-%d') if prev_end_str else ''}"
 
     return {
-        "start": mon_str,
-        "end": sun_str,
-        "prev_range": prev_range,
-        "title": f"开封市71乡镇 PM2.5 周排名（{mon_str} ~ {sun_str}）",
+        "cur_year": cur_year,
+        "prev_year": prev_year,
+        "cur_yy": f"{cur_year % 100:02d}",
+        "prev_yy": f"{prev_year % 100:02d}",
+        "period_label": period_label,
+        "rank_sheet_name": rank_sheet_name,
+        "cur_dates": cur_date_strs,
+        "prev_dates": [d for d in prev_date_strs if d is not None],
+        "cur_date_labels": [f"{dt.month}/{dt.day}" for dt in cur_dts],
+        "prev_date_labels": [f"{pdt.month}/{pdt.day}" for pdt in prev_dts if pdt is not None],
         "cur_days": len(cur_map),
-        "prev_days": len([p for p in prev_dts_for_calc if p in prev_map]),
-        "prev_target_days": len(prev_dts_for_calc),
+        "total_cur_days": len(cur_dts),
+        "prev_days": len(prev_map),
+        "total_prev_days": len([p for p in prev_dts if p is not None]),
         "missing_cur": missing_cur,
         "missing_prev": missing_prev,
-        "rows": rows,
+        "pm25_daily": pm25_daily_rows,
+        "pm10_daily": pm10_daily_rows,
+        "ranking": ranking_rows,
     }
 
 
-def build_week_ranking_xlsx(data):
+def build_month_period(year, month):
+    cur_dts = month_date_objs(year, month)
+    prev_dts = month_date_objs(year - 1, month)
+    label = f"{year-1}/{year}年 {month}月"
+    data = build_period_data(cur_dts, prev_dts, year, year - 1, label, "月排名")
+    data["year"] = year
+    data["month"] = month
+    data["title"] = f"开封市71乡镇 {year}年{month}月 空气质量月报与月排名"
+    return data
+
+
+def build_week_period(start_str):
+    cur_dts = week_dates_from_start(start_str)
+    prev_dts = [same_md_last_year(dt) for dt in cur_dts]
+    mon = cur_dts[0]
+    sun = cur_dts[-1]
+    prev_valid = [p for p in prev_dts if p is not None]
+    label = f"{mon.year-1}/{mon.year}年 {mon.month}月{mon.day}日~{sun.month}月{sun.day}日"
+    data = build_period_data(cur_dts, prev_valid, mon.year, mon.year - 1, label, "周排名")
+    data["start"] = mon.strftime("%Y-%m-%d")
+    data["end"] = sun.strftime("%Y-%m-%d")
+    data["prev_range"] = f"{prev_valid[0].strftime('%Y-%m-%d')} ~ {prev_valid[-1].strftime('%Y-%m-%d')}" if prev_valid else ""
+    data["title"] = f"开封市71乡镇 {mon.strftime('%Y-%m-%d')} ~ {sun.strftime('%Y-%m-%d')} 周报与周排名"
+    return data
+
+
+# ================= 3-Sheet 带动态公式 Excel 导出 =================
+def build_period_workbook_xlsx(data, filename):
+    """
+    生成完全符合模板的三 Sheet 可编辑 Excel：
+      Sheet 1: PM2.5日报（序号、县区、乡镇、去年日期、今年日期、今年均值、去年均值）
+      Sheet 2: PM10日报（序号、县区、乡镇、今年日期、均值）
+      Sheet 3: 月排名 / 周排名（VLOOKUP + RANK + 0% + E*0.4+G*0.4+J*0.2 + RANK）
+    """
     if openpyxl is None:
         raise RuntimeError("缺少 openpyxl 库，请运行: python3 -m pip install --user openpyxl")
 
     wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "PM2.5周排名"
-
     thin = Side(style="thin", color="BFBFBF")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
     center = Alignment(horizontal="center", vertical="center", wrap_text=True)
     left = Alignment(horizontal="left", vertical="center")
-    hdr_fill = PatternFill("solid", fgColor="1F3A5F")
+
+    title_fill = PatternFill("solid", fgColor="2F5597")
+    title_font = Font(name="Microsoft YaHei", bold=True, color="FFFFFF", size=13)
+    hdr_fill = PatternFill("solid", fgColor="4472C4")
     hdr_font = Font(name="Microsoft YaHei", bold=True, color="FFFFFF", size=10)
-    self_fill = PatternFill("solid", fgColor="FFF3CD")
-    self_font = Font(name="Microsoft YaHei", bold=True, color="8A4B00", size=10)
+    sub_fill = PatternFill("solid", fgColor="D9E2F3")
+    sub_font = Font(name="Microsoft YaHei", bold=True, color="1F3864", size=10)
+    self_fill = PatternFill("solid", fgColor="9BBB59")
+    self_font = Font(name="Microsoft YaHei", bold=True, color="000000", size=10)
     norm_font = Font(name="Microsoft YaHei", size=10)
 
-    headers = [
-        "最终排名", "县区", "乡镇", "综合分",
-        "本周PM2.5均值", "PM2.5绝对名次",
-        "去年同日PM2.5", "PM2.5改善率", "PM2.5改善名次",
-    ]
-    ncols = len(headers)
-    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncols)
-    t = ws.cell(row=1, column=1, value=f"{data['title']}（对比去年同日：{data['prev_range']}）")
-    t.font = Font(name="Microsoft YaHei", bold=True, size=13)
-    t.alignment = center
-    ws.row_dimensions[1].height = 28
+    prev_dates = [datetime.datetime.strptime(d, "%Y-%m-%d").date() for d in data["prev_dates"]]
+    cur_dates = [datetime.datetime.strptime(d, "%Y-%m-%d").date() for d in data["cur_dates"]]
+    n_prev = len(prev_dates)
+    n_cur = len(cur_dates)
 
-    for ci, h in enumerate(headers, start=1):
-        c = ws.cell(row=2, column=ci, value=h)
+    # ---------- Sheet 1: PM2.5日报 ----------
+    ws1 = wb.active
+    ws1.title = "PM2.5日报"
+
+    prev_start_col = 4
+    prev_end_col = 3 + n_prev
+    cur_start_col = prev_end_col + 1
+    cur_end_col = prev_end_col + n_cur
+    cur_avg_col = cur_end_col + 1
+    prev_avg_col = cur_avg_col + 1
+
+    prev_start_let = get_column_letter(prev_start_col)
+    prev_end_let = get_column_letter(prev_end_col)
+    cur_start_let = get_column_letter(cur_start_col)
+    cur_end_let = get_column_letter(cur_end_col)
+    cur_avg_let = get_column_letter(cur_avg_col)
+    prev_avg_let = get_column_letter(prev_avg_col)
+
+    ws1.merge_cells(start_row=1, start_column=1, end_row=1, end_column=prev_avg_col)
+    t1 = ws1.cell(row=1, column=1, value=f"乡镇 PM2.5 日报数据（{data['period_label']}）")
+    t1.font = title_font
+    t1.fill = title_fill
+    t1.alignment = center
+    ws1.row_dimensions[1].height = 28
+
+    for ci, label in ((1, "序号"), (2, "县区"), (3, "乡镇")):
+        ws1.merge_cells(start_row=2, start_column=ci, end_row=3, end_column=ci)
+        c = ws1.cell(row=2, column=ci, value=label)
         c.font = hdr_font
         c.fill = hdr_fill
         c.alignment = center
-        c.border = border
-    ws.row_dimensions[2].height = 22
+        ws1.cell(row=2, column=ci).border = border
+        ws1.cell(row=3, column=ci).border = border
 
-    for ri, row in enumerate(data["rows"], start=3):
-        vals = [
-            row["final_rank"] if row["final_rank"] is not None else "",
-            row["county"],
-            row["name"],
-            row["score"] if row["score"] is not None else "",
-            row["pm25"] if row["pm25"] is not None else "",
-            row["rank_pm25"] if row["rank_pm25"] is not None else "",
-            row["prev_pm25"] if row["prev_pm25"] is not None else "",
-            f"{row['imp_pm25']:+.2f}%" if row["imp_pm25"] is not None else "",
-            row["rank_imp_pm25"] if row["rank_imp_pm25"] is not None else "",
-        ]
-        ws.row_dimensions[ri].height = 20
-        for ci, v in enumerate(vals, start=1):
-            c = ws.cell(row=ri, column=ci, value=v)
-            c.alignment = left if ci == 3 else center
+    if n_prev > 0:
+        ws1.merge_cells(start_row=2, start_column=prev_start_col, end_row=2, end_column=prev_end_col)
+        c = ws1.cell(row=2, column=prev_start_col, value=f"{data['prev_year']}年")
+        c.font = hdr_font
+        c.fill = hdr_fill
+        c.alignment = center
+        for ci in range(prev_start_col, prev_end_col + 1):
+            ws1.cell(row=2, column=ci).fill = hdr_fill
+            ws1.cell(row=2, column=ci).border = border
+
+    if n_cur > 0:
+        ws1.merge_cells(start_row=2, start_column=cur_start_col, end_row=2, end_column=cur_end_col)
+        c = ws1.cell(row=2, column=cur_start_col, value=f"{data['cur_year']}年")
+        c.font = hdr_font
+        c.fill = hdr_fill
+        c.alignment = center
+        for ci in range(cur_start_col, cur_end_col + 1):
+            ws1.cell(row=2, column=ci).fill = hdr_fill
+            ws1.cell(row=2, column=ci).border = border
+
+    for ci, label in ((cur_avg_col, f"{data['cur_yy']}均值"), (prev_avg_col, f"{data['prev_yy']}均值")):
+        c2 = ws1.cell(row=2, column=ci, value="")
+        c2.fill = hdr_fill
+        c2.border = border
+        c3 = ws1.cell(row=3, column=ci, value=label)
+        c3.font = sub_font
+        c3.fill = sub_fill
+        c3.alignment = center
+        c3.border = border
+
+    for i, dt in enumerate(prev_dates):
+        c = ws1.cell(row=3, column=prev_start_col + i, value=dt)
+        c.number_format = "m/d/yyyy"
+        c.font = sub_font
+        c.fill = sub_fill
+        c.alignment = center
+        c.border = border
+
+    for i, dt in enumerate(cur_dates):
+        c = ws1.cell(row=3, column=cur_start_col + i, value=dt)
+        c.number_format = "m/d/yyyy"
+        c.font = sub_font
+        c.fill = sub_fill
+        c.alignment = center
+        c.border = border
+
+    ws1.row_dimensions[2].height = 22
+    ws1.row_dimensions[3].height = 22
+
+    for ri, row in enumerate(data["pm25_daily"], start=4):
+        ws1.row_dimensions[ri].height = 19
+        is_self = row["is_self"]
+        f_use = self_font if is_self else norm_font
+
+        c1 = ws1.cell(row=ri, column=1, value=row["idx"])
+        c2 = ws1.cell(row=ri, column=2, value=row["county"])
+        c3 = ws1.cell(row=ri, column=3, value=row["name"])
+        for c, al in ((c1, center), (c2, center), (c3, left)):
+            c.font = f_use
+            c.alignment = al
             c.border = border
-            c.font = self_font if row["is_self"] else norm_font
-            if row["is_self"]:
+            if is_self:
                 c.fill = self_fill
 
-    for ci, w in enumerate([10, 9, 15, 9, 14, 13, 14, 12, 13], start=1):
-        ws.column_dimensions[get_column_letter(ci)].width = w
-    ws.freeze_panes = "D3"
+        for i, v in enumerate(row["prev_vals"]):
+            c = ws1.cell(row=ri, column=prev_start_col + i, value=v if v is not None else None)
+            c.font = f_use
+            c.alignment = center
+            c.border = border
+            if is_self:
+                c.fill = self_fill
 
-    filename = f"开封市71乡镇周排名_{data['start']}至{data['end']}.xlsx"
+        for i, v in enumerate(row["cur_vals"]):
+            c = ws1.cell(row=ri, column=cur_start_col + i, value=v if v is not None else None)
+            c.font = f_use
+            c.alignment = center
+            c.border = border
+            if is_self:
+                c.fill = self_fill
+
+        c_cavg = ws1.cell(row=ri, column=cur_avg_col, value=f'=IF(COUNT({cur_start_let}{ri}:{cur_end_let}{ri})=0,"",AVERAGE({cur_start_let}{ri}:{cur_end_let}{ri}))')
+        c_cavg.number_format = "0_ "
+        c_cavg.font = f_use
+        c_cavg.alignment = center
+        c_cavg.border = border
+        if is_self:
+            c_cavg.fill = self_fill
+
+        c_pavg = ws1.cell(row=ri, column=prev_avg_col, value=f'=IF(COUNT({prev_start_let}{ri}:{prev_end_let}{ri})=0,"",AVERAGE({prev_start_let}{ri}:{prev_end_let}{ri}))' if n_prev > 0 else "")
+        c_pavg.number_format = "0_ "
+        c_pavg.font = f_use
+        c_pavg.alignment = center
+        c_pavg.border = border
+        if is_self:
+            c_pavg.fill = self_fill
+
+    ws1.column_dimensions["A"].width = 6
+    ws1.column_dimensions["B"].width = 9
+    ws1.column_dimensions["C"].width = 14
+    for ci in range(4, prev_avg_col + 1):
+        ws1.column_dimensions[get_column_letter(ci)].width = 10.5 if ci < cur_avg_col else 8.5
+    ws1.freeze_panes = "D4"
+
+    # ---------- Sheet 2: PM10日报 ----------
+    ws2 = wb.create_sheet(title="PM10日报")
+    p10_start_col = 4
+    p10_end_col = 3 + n_cur
+    p10_avg_col = p10_end_col + 1
+    p10_start_let = get_column_letter(p10_start_col)
+    p10_end_let = get_column_letter(p10_end_col)
+    p10_avg_let = get_column_letter(p10_avg_col)
+
+    ws2.merge_cells(start_row=1, start_column=1, end_row=1, end_column=p10_avg_col)
+    t2 = ws2.cell(row=1, column=1, value=f"乡镇 PM10 日报数据（{data['period_label']}）")
+    t2.font = title_font
+    t2.fill = title_fill
+    t2.alignment = center
+    ws2.row_dimensions[1].height = 28
+
+    for ci, label in ((1, "序号"), (2, "县区"), (3, "乡镇")):
+        ws2.merge_cells(start_row=2, start_column=ci, end_row=3, end_column=ci)
+        c = ws2.cell(row=2, column=ci, value=label)
+        c.font = hdr_font
+        c.fill = hdr_fill
+        c.alignment = center
+        ws2.cell(row=2, column=ci).border = border
+        ws2.cell(row=3, column=ci).border = border
+
+    ws2.merge_cells(start_row=2, start_column=p10_start_col, end_row=2, end_column=p10_end_col)
+    c_yr = ws2.cell(row=2, column=p10_start_col, value=f"{data['cur_year']}年")
+    c_yr.font = hdr_font
+    c_yr.fill = hdr_fill
+    c_yr.alignment = center
+    for ci in range(p10_start_col, p10_end_col + 1):
+        ws2.cell(row=2, column=ci).fill = hdr_fill
+        ws2.cell(row=2, column=ci).border = border
+
+    ws2.cell(row=2, column=p10_avg_col, value="").fill = hdr_fill
+    ws2.cell(row=2, column=p10_avg_col).border = border
+    c_mhdr = ws2.cell(row=3, column=p10_avg_col, value="均值")
+    c_mhdr.font = sub_font
+    c_mhdr.fill = sub_fill
+    c_mhdr.alignment = center
+    c_mhdr.border = border
+
+    for i, dt in enumerate(cur_dates):
+        c = ws2.cell(row=3, column=p10_start_col + i, value=dt)
+        c.number_format = "m/d/yyyy"
+        c.font = sub_font
+        c.fill = sub_fill
+        c.alignment = center
+        c.border = border
+
+    ws2.row_dimensions[2].height = 22
+    ws2.row_dimensions[3].height = 22
+
+    for ri, row in enumerate(data["pm10_daily"], start=4):
+        ws2.row_dimensions[ri].height = 19
+        is_self = row["is_self"]
+        f_use = self_font if is_self else norm_font
+
+        c1 = ws2.cell(row=ri, column=1, value=row["idx"])
+        c2 = ws2.cell(row=ri, column=2, value=row["county"])
+        c3 = ws2.cell(row=ri, column=3, value=row["name"])
+        for c, al in ((c1, center), (c2, center), (c3, left)):
+            c.font = f_use
+            c.alignment = al
+            c.border = border
+            if is_self:
+                c.fill = self_fill
+
+        for i, v in enumerate(row["cur_vals"]):
+            c = ws2.cell(row=ri, column=p10_start_col + i, value=v if v is not None else None)
+            c.font = f_use
+            c.alignment = center
+            c.border = border
+            if is_self:
+                c.fill = self_fill
+
+        c_avg = ws2.cell(row=ri, column=p10_avg_col, value=f'=IF(COUNT({p10_start_let}{ri}:{p10_end_let}{ri})=0,"",AVERAGE({p10_start_let}{ri}:{p10_end_let}{ri}))')
+        c_avg.number_format = "0_ "
+        c_avg.font = f_use
+        c_avg.alignment = center
+        c_avg.border = border
+        if is_self:
+            c_avg.fill = self_fill
+
+    ws2.column_dimensions["A"].width = 6
+    ws2.column_dimensions["B"].width = 9
+    ws2.column_dimensions["C"].width = 14
+    for ci in range(4, p10_avg_col + 1):
+        ws2.column_dimensions[get_column_letter(ci)].width = 10.5 if ci < p10_avg_col else 8.5
+    ws2.freeze_panes = "D4"
+
+    # ---------- Sheet 3: 月排名 / 周排名 ----------
+    ws3 = wb.create_sheet(title=data["rank_sheet_name"])
+    for ci, label in ((1, "序号"), (2, "县区"), (3, "乡镇"), (11, "得分"), (12, "排名")):
+        ws3.merge_cells(start_row=1, start_column=ci, end_row=2, end_column=ci)
+        c = ws3.cell(row=1, column=ci, value=label)
+        c.font = hdr_font
+        c.fill = hdr_fill
+        c.alignment = center
+        ws3.cell(row=1, column=ci).border = border
+        ws3.cell(row=2, column=ci).border = border
+
+    ws3.merge_cells("D1:E1")
+    ws3.merge_cells("F1:G1")
+    ws3.merge_cells("I1:J1")
+
+    top_groups = [
+        (4, f"{data['cur_year']}年PM10", "绝对值", "排序"),
+        (6, f"{data['cur_year']}年PM2.5", "绝对值", "排序"),
+        (9, "同期PM2.5对比", "变化率", "排序"),
+    ]
+    for start_c, top_title, sub1, sub2 in top_groups:
+        ct = ws3.cell(row=1, column=start_c, value=top_title)
+        ct.font = hdr_font
+        ct.fill = hdr_fill
+        ct.alignment = center
+        ws3.cell(row=1, column=start_c).border = border
+        ws3.cell(row=1, column=start_c + 1).fill = hdr_fill
+        ws3.cell(row=1, column=start_c + 1).border = border
+        for offset, sub_label in ((0, sub1), (1, sub2)):
+            cs = ws3.cell(row=2, column=start_c + offset, value=sub_label)
+            cs.font = sub_font
+            cs.fill = sub_fill
+            cs.alignment = center
+            cs.border = border
+
+    ch1 = ws3.cell(row=1, column=8, value=f"{data['prev_year']}年PM2.5")
+    ch1.font = hdr_font
+    ch1.fill = hdr_fill
+    ch1.alignment = center
+    ch1.border = border
+    ch2 = ws3.cell(row=2, column=8, value="绝对值")
+    ch2.font = sub_font
+    ch2.fill = sub_fill
+    ch2.alignment = center
+    ch2.border = border
+
+    ws3.row_dimensions[1].height = 24
+    ws3.row_dimensions[2].height = 22
+
+    # VLOOKUP 偏移量（从 C 列起算：C=1）
+    pm10_vlookup_offset = p10_avg_col - 2
+    pm25_cur_vlookup_offset = cur_avg_col - 2
+    pm25_prev_vlookup_offset = prev_avg_col - 2
+
+    for ri, row in enumerate(data["ranking"], start=3):
+        ws3.row_dimensions[ri].height = 20
+        is_self = row["is_self"]
+        f_use = self_font if is_self else norm_font
+
+        formulas_row = [
+            row["idx"],
+            row["county"],
+            row["name"],
+            f"=VLOOKUP(C{ri},'PM10日报'!C:{p10_avg_let},{pm10_vlookup_offset},0)",
+            f'=IF(D{ri}="","",RANK(D{ri},$D$3:$D$73,1))',
+            f"=VLOOKUP(C{ri},'PM2.5日报'!C:{cur_avg_let},{pm25_cur_vlookup_offset},0)",
+            f'=IF(F{ri}="","",RANK(F{ri},$F$3:$F$73,1))',
+            f"=VLOOKUP(C{ri},'PM2.5日报'!C:{prev_avg_let},{pm25_prev_vlookup_offset},0)" if n_prev > 0 else "",
+            f'=IF(OR(F{ri}="",H{ri}="",H{ri}=0),"",F{ri}/H{ri})',
+            f'=IF(I{ri}="","",RANK(I{ri},$I$3:$I$73,1))',
+            f'=IF(OR(E{ri}="",G{ri}=""),"",IF(J{ri}="",(E{ri}*0.4+G{ri}*0.4)/0.8,E{ri}*0.4+G{ri}*0.4+J{ri}*0.2))',
+            f'=IF(K{ri}="","",RANK(K{ri},$K$3:$K$73,1))',
+        ]
+        for ci, val in enumerate(formulas_row, start=1):
+            c = ws3.cell(row=ri, column=ci, value=val)
+            c.font = f_use
+            c.alignment = left if ci == 3 else center
+            c.border = border
+            if is_self:
+                c.fill = self_fill
+            if ci in (4, 6, 8, 11):
+                c.number_format = "0.0"
+            elif ci == 9:
+                c.number_format = "0%"
+
+    for ci, w in enumerate([6, 9, 14, 10, 7, 10, 7, 12, 9, 7, 8, 8], start=1):
+        ws3.column_dimensions[get_column_letter(ci)].width = w
+    ws3.freeze_panes = "D3"
+
     out_path = os.path.join(CITY_EXCEL_OUT_DIR, filename)
     wb.save(out_path)
     buf = BytesIO()
@@ -900,7 +902,6 @@ def build_week_ranking_xlsx(data):
 
 # ================= 后台联网同步 =================
 def start_sync_dates(targets, force=False):
-    # 去重保序
     seen = set()
     uniq = []
     for d in targets:
@@ -962,8 +963,8 @@ PAGE_HTML = r"""<!DOCTYPE html>
   --border:#e2e8f0;
   --text:#0f172a;
   --muted:#64748b;
-  --self-bg:#fef9c3;
-  --self-text:#854d0e;
+  --self-bg:#dcfce7;
+  --self-text:#14532d;
   --good:#15803d;
   --bad:#be123c;
   --radius:14px;
@@ -977,7 +978,7 @@ header h1::before{content:"";display:inline-block;width:6px;height:20px;border-r
 .tab-btn{border:none;background:rgba(255,255,255,.14);color:rgba(255,255,255,.92);padding:10px 22px;border-radius:10px 10px 0 0;font-size:14px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s}
 .tab-btn:hover{background:rgba(255,255,255,.24);color:#fff}
 .tab-btn.active{background:var(--bg);color:var(--navy);box-shadow:0 -2px 8px rgba(15,23,42,.08)}
-.wrap{max-width:1520px;margin:0 auto;padding:20px 20px 44px}
+.wrap{max-width:1540px;margin:0 auto;padding:20px 20px 44px}
 .panel{display:none}
 .panel.active{display:block}
 .toolbar{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:14px 18px;margin-bottom:18px;display:flex;flex-wrap:wrap;align-items:center;gap:10px;box-shadow:0 2px 10px rgba(15,23,42,.04)}
@@ -995,7 +996,7 @@ header h1::before{content:"";display:inline-block;width:6px;height:20px;border-r
 .tip{width:100%;font-size:12.5px;color:var(--muted);padding-top:2px;min-height:18px}
 .tip.ok{color:var(--good);font-weight:600}
 .tip.err{color:var(--bad);font-weight:600}
-.table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch;background:var(--card);border:1px solid var(--border);border-radius:var(--radius);box-shadow:0 2px 10px rgba(15,23,42,.04);padding:16px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);box-shadow:0 2px 10px rgba(15,23,42,.04);padding:16px;margin-bottom:18px}
 .table-title{margin:0 0 12px;font-size:15.5px;font-weight:700;color:var(--navy);display:flex;align-items:center;gap:8px}
 .table-title::before{content:"";width:4px;height:15px;border-radius:2px;background:var(--primary)}
 .table-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--border);border-radius:10px}
@@ -1004,17 +1005,20 @@ th,td{border-right:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;padding:7px
 th:last-child,td:last-child{border-right:none}
 tbody tr:last-child td{border-bottom:none}
 th{background:#f1f5f9;font-weight:600;color:#1e293b}
-th.pm25-h{background:#dbeafe;color:#1e3a8a}
-th.pm10-h{background:#ffedd5;color:#9a3412}
-.daily-matrix th:nth-child(1),.daily-matrix td:nth-child(1){position:sticky;left:0;z-index:3;min-width:44px;background:#fff}
-.daily-matrix th:nth-child(2),.daily-matrix td:nth-child(2){position:sticky;left:44px;z-index:3;min-width:112px;background:#fff;box-shadow:2px 0 6px rgba(15,23,42,.06)}
-.daily-matrix thead th:nth-child(1),.daily-matrix thead th:nth-child(2){z-index:5;background:#f1f5f9}
-.daily-matrix tr.county-h td{position:static;box-shadow:none;background:#e2e8f0!important;font-weight:700;text-align:left;padding-left:12px;color:#0f2942}
+th.grp-h{background:#1e40af;color:#fff;font-weight:700}
+th.sub-h{background:#dbeafe;color:#1e3a8a;font-weight:600}
+.sticky-3 th:nth-child(1),.sticky-3 td:nth-child(1){position:sticky;left:0;z-index:3;min-width:44px;background:#fff}
+.sticky-3 th:nth-child(2),.sticky-3 td:nth-child(2){position:sticky;left:44px;z-index:3;min-width:68px;background:#fff}
+.sticky-3 th:nth-child(3),.sticky-3 td:nth-child(3){position:sticky;left:112px;z-index:3;min-width:112px;background:#fff;box-shadow:2px 0 6px rgba(15,23,42,.06)}
+.sticky-3 thead th:nth-child(1),.sticky-3 thead th:nth-child(2),.sticky-3 thead th:nth-child(3){z-index:5;background:#1e40af;color:#fff}
+.rank-tbl thead tr:first-child th:nth-child(1),.rank-tbl thead tr:first-child th:nth-child(2),.rank-tbl thead tr:first-child th:nth-child(3){z-index:5;background:#1e40af;color:#fff}
 tbody tr:nth-child(even) td{background:#fafcff}
 tbody tr:hover td{background:#eff6ff}
 tr.self-row td{background:var(--self-bg)!important;color:var(--self-text);font-weight:700}
 td.left,th.left{text-align:left;padding-left:10px}
-.zero{color:#cbd5e1}
+.zero{color:#94a3b8}
+.avg-col{background:#f8fafc!important;font-weight:700;color:#0f2942}
+tr.self-row td.avg-col{background:#bbf7d0!important}
 .good{display:inline-block;color:#15803d;background:#dcfce7;border-radius:999px;padding:1px 8px;font-weight:600;font-size:12px}
 .bad{display:inline-block;color:#be123c;background:#ffe4e6;border-radius:999px;padding:1px 8px;font-weight:600;font-size:12px}
 .rank-badge{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;border-radius:999px;font-weight:700;font-size:12px}
@@ -1029,7 +1033,7 @@ td.left,th.left{text-align:left;padding-left:10px}
   .wrap{padding:12px 10px 32px}
   .toolbar{padding:12px;gap:8px}
   .btn,.toolbar select,.toolbar input[type=date]{min-height:38px;font-size:13px;padding:7px 10px}
-  .table-wrap{padding:12px;border-radius:12px}
+  .card{padding:12px;border-radius:12px}
   th,td{padding:6px 5px;font-size:12px}
 }
 </style>
@@ -1052,13 +1056,22 @@ td.left,th.left{text-align:left;padding-left:10px}
       <select id="year-select"></select>
       <label for="month-select">月份：</label>
       <select id="month-select"></select>
+      <label for="daily-county">县区筛选：</label>
+      <select id="daily-county" onchange="renderMonthDaily()">
+        <option value="">全市71乡镇</option>
+        <option value="杞县">杞县</option>
+        <option value="通许县">通许县</option>
+        <option value="尉氏县">尉氏县</option>
+        <option value="祥符区">祥符区</option>
+        <option value="兰考县">兰考县</option>
+      </select>
       <button class="btn" onclick="loadMonth()">查询</button>
-      <button class="btn sec" id="btn-fill" onclick="syncMonth(false)">补全缺失日期</button>
+      <button class="btn sec" id="btn-fill" onclick="syncMonth(false)">补全缺失日期（含去年同月）</button>
       <button class="btn sec" id="btn-force" onclick="syncMonth(true)">联网重拉该月</button>
       <button class="btn green" id="btn-export" onclick="exportMonth()">导出该月Excel</button>
       <div class="tip" id="tip"></div>
     </div>
-    <div class="table-wrap" id="result"></div>
+    <div id="result"></div>
   </div>
 
   <!-- ============ 标签页 2：月排名（71乡镇） ============ -->
@@ -1077,12 +1090,17 @@ td.left,th.left{text-align:left;padding-left:10px}
         <option value="祥符区">祥符区</option>
         <option value="兰考县">兰考县</option>
       </select>
+      <label for="mr-sort">显示顺序：</label>
+      <select id="mr-sort" onchange="renderMonthRanking()">
+        <option value="idx">按乡镇顺序 (1~71)</option>
+        <option value="rank">按最终排名 (第1名起)</option>
+      </select>
       <button class="btn" onclick="loadMonthRanking()">查询</button>
       <button class="btn sec" id="btn-mr-sync" onclick="syncMonthRanking()">补全缺失数据（含去年同期）</button>
       <button class="btn green" id="btn-mr-export" onclick="exportMonthRanking()">导出月排名Excel</button>
       <div class="tip" id="mr-tip"></div>
     </div>
-    <div class="table-wrap" id="mr-result"><div class="empty">请选择年月并点击「查询」</div></div>
+    <div id="mr-result"><div class="card"><div class="empty">请选择年月并点击「查询」</div></div></div>
   </div>
 
   <!-- ============ 标签页 3：周排名（71乡镇） ============ -->
@@ -1103,28 +1121,45 @@ td.left,th.left{text-align:left;padding-left:10px}
         <option value="祥符区">祥符区</option>
         <option value="兰考县">兰考县</option>
       </select>
+      <label for="wr-sort">显示顺序：</label>
+      <select id="wr-sort" onchange="renderWeekRanking()">
+        <option value="idx">按乡镇顺序 (1~71)</option>
+        <option value="rank">按最终排名 (第1名起)</option>
+      </select>
       <button class="btn" onclick="loadWeekRanking()">查询</button>
       <button class="btn sec" id="btn-wr-sync" onclick="syncWeekRanking()">补全缺失数据（含去年同日）</button>
       <button class="btn green" id="btn-wr-export" onclick="exportWeekRanking()">导出周排名Excel</button>
       <div class="tip" id="wr-tip"></div>
     </div>
-    <div class="table-wrap" id="wr-result"><div class="empty">请选择自然周并点击「查询」</div></div>
+    <div id="wr-result"><div class="card"><div class="empty">请选择自然周并点击「查询」</div></div></div>
   </div>
 </div>
 
 <script>
 const $ = id => document.getElementById(id);
 function fmtVal(v){ return (v===null || v===undefined || v==='') ? '' : v; }
-function fmtImp(v){
-  if(v===null || v===undefined) return '';
-  const cls = v <= 0 ? 'good' : 'bad';
-  const sign = v > 0 ? '+' : '';
-  return `<span class="${cls}">${sign}${v.toFixed(2)}%</span>`;
+function fmtRank(r){
+  if(r===null || r===undefined || r==='') return '';
+  if(r>=1 && r<=3) return `<span class="rank-badge rank-${r}">${r}</span>`;
+  return `<strong>${r}</strong>`;
+}
+function fmtRatio(pct){
+  if(pct===null || pct===undefined) return '';
+  const cls = pct <= 100 ? 'good' : 'bad';
+  return `<span class="${cls}">${pct}%</span>`;
 }
 function setTip(elId, msg, cls=''){
   const el = $(elId);
   el.textContent = msg;
   el.className = 'tip' + (cls ? ' '+cls : '');
+}
+function triggerDownload(url, filename){
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(()=>a.remove(), 500);
 }
 function showDownloadTip(elId, url, filename){
   const el = $(elId);
@@ -1154,7 +1189,6 @@ function fillYearMonth(yId, mId){
   mSel.value = now.getMonth()+1;
 }
 
-// ---------------- 通用同步进度轮询 ----------------
 function pollJob(jobId, tipId, onDone){
   fetch(`/api/sync_status?job_id=${encodeURIComponent(jobId)}`)
     .then(r=>r.json())
@@ -1172,6 +1206,8 @@ function pollJob(jobId, tipId, onDone){
 }
 
 // ================= Tab 1: 按月日报 =================
+let lastDailyData = null;
+
 function loadMonth(){
   const y = $('year-select').value, m = $('month-select').value;
   setTip('tip', `正在查询 ${y}年${m}月 本地日报缓存...`);
@@ -1179,70 +1215,76 @@ function loadMonth(){
     .then(r=>r.json())
     .then(d=>{
       if(d.error){ setTip('tip', '错误：'+d.error, 'err'); return; }
-      const missTxt = d.missing_days > 0 ? `，缺失 ${d.missing_days} 天` : '，数据完整';
-      setTip('tip', `${y}年${m}月：本机已缓存 ${d.fetched_days}/${d.total_days} 天${missTxt}`, d.fetched_days>0 ? 'ok' : '');
-      renderMonthDaily(d);
+      lastDailyData = d;
+      const miss = d.missing_cur.length + d.missing_prev.length;
+      const missTxt = miss > 0 ? `（今年缺 ${d.missing_cur.length} 天，去年同月缺 ${d.missing_prev.length} 天）` : '（数据完整）';
+      setTip('tip', `${y}年${m}月：今年已缓存 ${d.cur_days}/${d.total_cur_days} 天，去年同月 ${d.prev_days}/${d.total_prev_days} 天 ${missTxt}`, d.cur_days>0 ? 'ok' : '');
+      renderMonthDaily();
     })
     .catch(e=> setTip('tip', '请求失败：'+e, 'err'));
 }
 
-function fmtRank(r){
-  if(r===null || r===undefined || r==='') return '';
-  if(r>=1 && r<=3) return `<span class="rank-badge rank-${r}">${r}</span>`;
-  return `<strong>${r}</strong>`;
-}
+function renderMonthDaily(){
+  if(!lastDailyData) return;
+  const d = lastDailyData;
+  const county = $('daily-county').value;
+  const p25Rows = county ? d.pm25_daily.filter(r=>r.county===county) : d.pm25_daily;
+  const p10Rows = county ? d.pm10_daily.filter(r=>r.county===county) : d.pm10_daily;
 
-function renderMonthDaily(d){
-  const days = d.days;
-  let html = `<h3 class="table-title">${d.title}</h3>`;
-  html += '<div class="table-scroll"><table class="daily-matrix"><thead><tr><th rowspan="2">序号</th><th rowspan="2">乡镇</th>';
-  html += `<th class="pm25-h" colspan="${days.length}">PM2.5（μg/m³）</th>`;
-  html += `<th class="pm10-h" colspan="${days.length}">PM10（μg/m³）</th></tr><tr>`;
-  days.forEach(dd=>{ html += `<th class="pm25-h">${dd}</th>`; });
-  days.forEach(dd=>{ html += `<th class="pm10-h">${dd}</th>`; });
-  html += '</tr></thead><tbody>';
-  d.rows.forEach(r=>{
-    if(r.isCountyHead){
-      html += `<tr class="county-h"><td colspan="${2 + days.length*2}">${r.name}</td></tr>`;
-      return;
-    }
-    html += `<tr><td>${r.idx}</td><td class="left">${r.name}</td>`;
-    r.pm25.forEach(v=>{ html += `<td>${v===0 ? '<span class="zero">0</span>' : v}</td>`; });
-    r.pm10.forEach(v=>{ html += `<td>${v===0 ? '<span class="zero">0</span>' : v}</td>`; });
-    html += '</tr>';
+  // Card 1: PM2.5日报（去年 + 今年 + 两年均值）
+  let h1 = `<div class="card"><h3 class="table-title">乡镇 PM2.5 日报数据（${d.period_label}）</h3><div class="table-scroll"><table class="sticky-3"><thead>`;
+  h1 += `<tr><th rowspan="2">序号</th><th rowspan="2">县区</th><th rowspan="2">乡镇</th>`;
+  if(d.prev_date_labels.length) h1 += `<th class="grp-h" colspan="${d.prev_date_labels.length}">${d.prev_year}年</th>`;
+  h1 += `<th class="grp-h" colspan="${d.cur_date_labels.length}">${d.cur_year}年</th>`;
+  h1 += `<th class="grp-h" colspan="2">均值</th></tr><tr>`;
+  d.prev_date_labels.forEach(lb=>{ h1 += `<th class="sub-h">${lb}</th>`; });
+  d.cur_date_labels.forEach(lb=>{ h1 += `<th class="sub-h">${lb}</th>`; });
+  h1 += `<th class="sub-h">${d.cur_yy}均值</th><th class="sub-h">${d.prev_yy}均值</th></tr></thead><tbody>`;
+  p25Rows.forEach(r=>{
+    const cls = r.is_self ? ' class="self-row"' : '';
+    h1 += `<tr${cls}><td>${r.idx}</td><td>${r.county}</td><td class="left">${r.name}</td>`;
+    r.prev_vals.forEach(v=>{ h1 += `<td>${v===null ? '' : (v===0 ? '<span class="zero">0</span>' : v)}</td>`; });
+    r.cur_vals.forEach(v=>{ h1 += `<td>${v===null ? '' : (v===0 ? '<span class="zero">0</span>' : v)}</td>`; });
+    h1 += `<td class="avg-col">${fmtVal(r.cur_avg_int)}</td><td class="avg-col">${fmtVal(r.prev_avg_int)}</td></tr>`;
   });
-  html += '</tbody></table></div>';
-  $('result').innerHTML = html;
+  h1 += '</tbody></table></div></div>';
+
+  // Card 2: PM10日报（今年 + 均值）
+  let h2 = `<div class="card"><h3 class="table-title">乡镇 PM10 日报数据（${d.cur_year}年${d.month}月）</h3><div class="table-scroll"><table class="sticky-3"><thead>`;
+  h2 += `<tr><th rowspan="2">序号</th><th rowspan="2">县区</th><th rowspan="2">乡镇</th>`;
+  h2 += `<th class="grp-h" colspan="${d.cur_date_labels.length}">${d.cur_year}年</th><th class="grp-h">均值</th></tr><tr>`;
+  d.cur_date_labels.forEach(lb=>{ h2 += `<th class="sub-h">${lb}</th>`; });
+  h2 += `<th class="sub-h">均值</th></tr></thead><tbody>`;
+  p10Rows.forEach(r=>{
+    const cls = r.is_self ? ' class="self-row"' : '';
+    h2 += `<tr${cls}><td>${r.idx}</td><td>${r.county}</td><td class="left">${r.name}</td>`;
+    r.cur_vals.forEach(v=>{ h2 += `<td>${v===null ? '' : (v===0 ? '<span class="zero">0</span>' : v)}</td>`; });
+    h2 += `<td class="avg-col">${fmtVal(r.cur_avg_int)}</td></tr>`;
+  });
+  h2 += '</tbody></table></div></div>';
+
+  $('result').innerHTML = h1 + h2;
 }
 
 function syncMonth(force){
   const y = $('year-select').value, m = $('month-select').value;
   $('btn-fill').disabled = true;
   $('btn-force').disabled = true;
-  setTip('tip', force ? `正在联网重拉 ${y}年${m}月...` : `正在补全 ${y}年${m}月 缺失日报...`);
+  setTip('tip', force ? `正在联网重拉 ${y}年${m}月...` : `正在补全 ${y}年${m}月 及去年同月缺失日报...`);
   fetch(`/api/sync?year=${y}&month=${m}&force=${force?1:0}`, {method:'POST'})
     .then(r=>r.json())
     .then(job=>{
       if(job.error){ setTip('tip', '失败：'+job.error, 'err'); $('btn-fill').disabled=false; $('btn-force').disabled=false; return; }
-      if(job.total === 0){ setTip('tip', `${y}年${m}月 无缺失日期需要拉取。`, 'ok'); $('btn-fill').disabled=false; $('btn-force').disabled=false; loadMonth(); return; }
+      if(job.total === 0){ setTip('tip', `${y}年${m}月 及去年同月均已完整。`, 'ok'); $('btn-fill').disabled=false; $('btn-force').disabled=false; loadMonth(); return; }
       pollJob(job.job_id, 'tip', ()=>{ $('btn-fill').disabled=false; $('btn-force').disabled=false; loadMonth(); });
     })
     .catch(e=>{ setTip('tip', '请求异常：'+e, 'err'); $('btn-fill').disabled=false; $('btn-force').disabled=false; });
 }
 
-function triggerDownload(url, filename){
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(()=>a.remove(), 500);
-}
-
 function exportMonth(){
   const y = $('year-select').value, m = $('month-select').value;
   $('btn-export').disabled = true;
-  setTip('tip', `正在生成 ${y}年${m}月 Excel...`);
+  setTip('tip', `正在生成 ${y}年${m}月 3表合一 Excel...`);
   fetch(`/api/month_excel_save?year=${y}&month=${m}`, {method:'POST'})
     .then(r=>r.json())
     .then(d=>{
@@ -1253,6 +1295,46 @@ function exportMonth(){
     })
     .catch(e=> setTip('tip', '导出失败：'+e, 'err'))
     .finally(()=>{ $('btn-export').disabled = false; });
+}
+
+// ================= Tab 2 & Tab 3 共用排名渲染 =================
+function buildRankingHtml(d, county, sortMode){
+  let rows = county ? d.ranking.filter(r=>r.county===county) : d.ranking.slice();
+  if(sortMode === 'rank'){
+    rows.sort((a,b)=>(a.final_rank ?? 999) - (b.final_rank ?? 999) || a.idx - b.idx);
+  }else{
+    rows.sort((a,b)=>a.idx - b.idx);
+  }
+  let html = `<div class="card"><h3 class="table-title">${d.title}</h3><div class="table-scroll"><table class="sticky-3 rank-tbl"><thead>`;
+  html += `<tr>
+    <th rowspan="2">序号</th><th rowspan="2">县区</th><th rowspan="2">乡镇</th>
+    <th class="grp-h" colspan="2">${d.cur_year}年PM10</th>
+    <th class="grp-h" colspan="2">${d.cur_year}年PM2.5</th>
+    <th class="grp-h">${d.prev_year}年PM2.5</th>
+    <th class="grp-h" colspan="2">同期PM2.5对比</th>
+    <th rowspan="2">得分</th><th rowspan="2">排名</th>
+  </tr><tr>
+    <th class="sub-h">绝对值</th><th class="sub-h">排序</th>
+    <th class="sub-h">绝对值</th><th class="sub-h">排序</th>
+    <th class="sub-h">绝对值</th>
+    <th class="sub-h">变化率</th><th class="sub-h">排序</th>
+  </tr></thead><tbody>`;
+  rows.forEach(r=>{
+    const cls = r.is_self ? ' class="self-row"' : '';
+    html += `<tr${cls}>
+      <td>${r.idx}</td>
+      <td>${r.county}</td>
+      <td class="left">${r.name}</td>
+      <td>${fmtVal(r.pm10_1dp)}</td><td>${fmtVal(r.rank_pm10)}</td>
+      <td>${fmtVal(r.pm25_1dp)}</td><td>${fmtVal(r.rank_pm25)}</td>
+      <td>${fmtVal(r.prev_pm25_1dp)}</td>
+      <td>${fmtRatio(r.ratio_pct)}</td><td>${fmtVal(r.rank_ratio)}</td>
+      <td><strong>${fmtVal(r.score)}</strong></td>
+      <td>${fmtRank(r.final_rank)}</td>
+    </tr>`;
+  });
+  html += '</tbody></table></div></div>';
+  return html;
 }
 
 // ================= Tab 2: 月排名 =================
@@ -1268,7 +1350,7 @@ function loadMonthRanking(){
       lastMRData = d;
       const miss = d.missing_cur.length + d.missing_prev.length;
       const missTxt = miss > 0 ? `（本月缺 ${d.missing_cur.length} 天，去年同月缺 ${d.missing_prev.length} 天）` : '（数据完整）';
-      setTip('mr-tip', `${y}年${m}月：今年已统计 ${d.cur_days} 天，去年同月已统计 ${d.prev_days}/${d.prev_target_days} 天 ${missTxt}`, d.cur_days>0 ? 'ok' : '');
+      setTip('mr-tip', `${y}年${m}月：今年已统计 ${d.cur_days} 天，去年同月已统计 ${d.prev_days} 天 ${missTxt}`, d.cur_days>0 ? 'ok' : '');
       renderMonthRanking();
     })
     .catch(e=> setTip('mr-tip', '请求失败：'+e, 'err'));
@@ -1276,30 +1358,7 @@ function loadMonthRanking(){
 
 function renderMonthRanking(){
   if(!lastMRData) return;
-  const d = lastMRData;
-  const county = $('mr-county').value;
-  const rows = county ? d.rows.filter(r=>r.county===county) : d.rows;
-  let html = `<h3 class="table-title">${d.title}</h3>`;
-  html += `<div class="table-scroll"><table><thead><tr>
-    <th>最终排名</th><th>县区</th><th class="left">乡镇</th><th>综合分</th>
-    <th>PM2.5均值</th><th>PM2.5绝对名次</th>
-    <th>PM10均值</th><th>PM10绝对名次</th>
-    <th>去年同月PM2.5</th><th>PM2.5改善率</th><th>PM2.5改善名次</th>
-  </tr></thead><tbody>`;
-  rows.forEach(r=>{
-    const cls = r.is_self ? ' class="self-row"' : '';
-    html += `<tr${cls}>
-      <td>${fmtRank(r.final_rank)}</td>
-      <td>${r.county}</td>
-      <td class="left">${r.name}</td>
-      <td><strong>${fmtVal(r.score)}</strong></td>
-      <td>${fmtVal(r.pm25)}</td><td>${fmtVal(r.rank_pm25)}</td>
-      <td>${fmtVal(r.pm10)}</td><td>${fmtVal(r.rank_pm10)}</td>
-      <td>${fmtVal(r.prev_pm25)}</td><td>${fmtImp(r.imp_pm25)}</td><td>${fmtVal(r.rank_imp_pm25)}</td>
-    </tr>`;
-  });
-  html += '</tbody></table></div>';
-  $('mr-result').innerHTML = html;
+  $('mr-result').innerHTML = buildRankingHtml(lastMRData, $('mr-county').value, $('mr-sort').value);
 }
 
 function syncMonthRanking(){
@@ -1319,7 +1378,7 @@ function syncMonthRanking(){
 function exportMonthRanking(){
   const y = $('mr-year').value, m = $('mr-month').value;
   $('btn-mr-export').disabled = true;
-  setTip('mr-tip', `正在生成 ${y}年${m}月 月排名 Excel...`);
+  setTip('mr-tip', `正在生成 ${y}年${m}月 3表合一月排名 Excel...`);
   fetch(`/api/month_ranking_excel_save?year=${y}&month=${m}`, {method:'POST'})
     .then(r=>r.json())
     .then(d=>{
@@ -1347,7 +1406,7 @@ function initWeekYear(){
 
 function getSundayStr(offsetWeeks){
   const d = new Date();
-  const day = d.getDay(); // 0=Sun, 1=Mon ... 6=Sat
+  const day = d.getDay();
   d.setDate(d.getDate() - day + offsetWeeks * 7);
   const y = d.getFullYear(), m = String(d.getMonth()+1).padStart(2,'0'), dd = String(d.getDate()).padStart(2,'0');
   return `${y}-${m}-${dd}`;
@@ -1387,7 +1446,7 @@ function selectQuickWeek(offsetWeeks){
 function loadWeekRanking(){
   const start = $('wr-week').value;
   if(!start) return;
-  setTip('wr-tip', `正在计算 ${start} 所在自然周 71乡镇 PM2.5 周排名...`);
+  setTip('wr-tip', `正在计算 ${start} 所在自然周 71乡镇周排名...`);
   fetch(`/api/week_ranking?start=${encodeURIComponent(start)}`)
     .then(r=>r.json())
     .then(d=>{
@@ -1395,7 +1454,7 @@ function loadWeekRanking(){
       lastWRData = d;
       const miss = d.missing_cur.length + d.missing_prev.length;
       const missTxt = miss > 0 ? `（本周缺 ${d.missing_cur.length} 天，去年同日缺 ${d.missing_prev.length} 天）` : '（数据完整）';
-      setTip('wr-tip', `${d.start} ~ ${d.end}（对比去年同日 ${d.prev_range}）：今年已统计 ${d.cur_days} 天，去年同日已统计 ${d.prev_days}/${d.prev_target_days} 天 ${missTxt}`, d.cur_days>0 ? 'ok' : '');
+      setTip('wr-tip', `${d.start} ~ ${d.end}（对比去年同日 ${d.prev_range}）：今年已统计 ${d.cur_days} 天，去年同日已统计 ${d.prev_days} 天 ${missTxt}`, d.cur_days>0 ? 'ok' : '');
       renderWeekRanking();
     })
     .catch(e=> setTip('wr-tip', '请求失败：'+e, 'err'));
@@ -1403,28 +1462,7 @@ function loadWeekRanking(){
 
 function renderWeekRanking(){
   if(!lastWRData) return;
-  const d = lastWRData;
-  const county = $('wr-county').value;
-  const rows = county ? d.rows.filter(r=>r.county===county) : d.rows;
-  let html = `<h3 class="table-title">${d.title}（对比去年同日：${d.prev_range}）</h3>`;
-  html += `<div class="table-scroll"><table><thead><tr>
-    <th>最终排名</th><th>县区</th><th class="left">乡镇</th><th>综合分</th>
-    <th>本周PM2.5均值</th><th>PM2.5绝对名次</th>
-    <th>去年同日PM2.5</th><th>PM2.5改善率</th><th>PM2.5改善名次</th>
-  </tr></thead><tbody>`;
-  rows.forEach(r=>{
-    const cls = r.is_self ? ' class="self-row"' : '';
-    html += `<tr${cls}>
-      <td>${fmtRank(r.final_rank)}</td>
-      <td>${r.county}</td>
-      <td class="left">${r.name}</td>
-      <td><strong>${fmtVal(r.score)}</strong></td>
-      <td>${fmtVal(r.pm25)}</td><td>${fmtVal(r.rank_pm25)}</td>
-      <td>${fmtVal(r.prev_pm25)}</td><td>${fmtImp(r.imp_pm25)}</td><td>${fmtVal(r.rank_imp_pm25)}</td>
-    </tr>`;
-  });
-  html += '</tbody></table></div>';
-  $('wr-result').innerHTML = html;
+  $('wr-result').innerHTML = buildRankingHtml(lastWRData, $('wr-county').value, $('wr-sort').value);
 }
 
 function syncWeekRanking(){
@@ -1446,7 +1484,7 @@ function exportWeekRanking(){
   const start = $('wr-week').value;
   if(!start) return;
   $('btn-wr-export').disabled = true;
-  setTip('wr-tip', `正在生成周排名 Excel...`);
+  setTip('wr-tip', `正在生成周排名 3表合一 Excel...`);
   fetch(`/api/week_ranking_excel_save?start=${encodeURIComponent(start)}`, {method:'POST'})
     .then(r=>r.json())
     .then(d=>{
@@ -1529,20 +1567,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"service": "city_ranking"})
             return
 
-        if path == "/api/month":
+        if path in ("/api/month", "/api/month_ranking"):
             y, m = self._parse_ym(qs)
             if y is None:
                 self._send_json({"error": "年月参数错误"}, 400)
                 return
-            self._send_json(build_month_data(y, m))
-            return
-
-        if path == "/api/month_ranking":
-            y, m = self._parse_ym(qs)
-            if y is None:
-                self._send_json({"error": "年月参数错误"}, 400)
-                return
-            self._send_json(build_month_ranking_data(y, m))
+            self._send_json(build_month_period(y, m))
             return
 
         if path == "/api/year_weeks":
@@ -1561,7 +1591,7 @@ class Handler(BaseHTTPRequestHandler):
             if not s:
                 self._send_json({"error": "起始日期参数错误"}, 400)
                 return
-            self._send_json(build_week_ranking_data(s))
+            self._send_json(build_week_period(s))
             return
 
         if path == "/api/sync_status":
@@ -1581,7 +1611,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send("年月参数错误", "text/plain; charset=utf-8", status=400)
                 return
             try:
-                _, filename, content = build_month_daily_xlsx(build_month_data(y, m))
+                data = build_month_period(y, m)
+                fn = f"开封市乡镇空气质量月报_{y}年{m}月.xlsx"
+                _, filename, content = build_period_workbook_xlsx(data, fn)
                 self._send_xlsx(filename, content)
             except Exception as e:
                 self._send(str(e), "text/plain; charset=utf-8", status=500)
@@ -1593,7 +1625,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send("年月参数错误", "text/plain; charset=utf-8", status=400)
                 return
             try:
-                _, filename, content = build_month_ranking_xlsx(build_month_ranking_data(y, m))
+                data = build_month_period(y, m)
+                fn = f"开封市71乡镇月排名_{y}年{m}月.xlsx"
+                _, filename, content = build_period_workbook_xlsx(data, fn)
                 self._send_xlsx(filename, content)
             except Exception as e:
                 self._send(str(e), "text/plain; charset=utf-8", status=500)
@@ -1605,7 +1639,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send("日期参数错误", "text/plain; charset=utf-8", status=400)
                 return
             try:
-                _, filename, content = build_week_ranking_xlsx(build_week_ranking_data(s))
+                data = build_week_period(s)
+                fn = f"开封市71乡镇周排名_{data['start']}至{data['end']}.xlsx"
+                _, filename, content = build_period_workbook_xlsx(data, fn)
                 self._send_xlsx(filename, content)
             except Exception as e:
                 self._send(str(e), "text/plain; charset=utf-8", status=500)
@@ -1618,28 +1654,21 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         qs = parse_qs(parsed.query)
 
-        if path == "/api/sync":
+        if path in ("/api/sync", "/api/sync_month_ranking"):
             y, m = self._parse_ym(qs)
             if y is None:
                 self._send_json({"error": "年月参数错误"}, 400)
                 return
             force = qs.get("force", ["0"])[0] in ("1", "true", "True")
-            today = datetime.date.today()
-            dates = month_dates(y, m)
-            nd = len(dates)
-            max_day = min(nd, today.day) if (y == today.year and m == today.month) else (0 if datetime.date(y, m, 1) > today else nd)
-            targets = dates[:max_day] if force else [d for d in dates[:max_day] if load_day(d) is None]
+            if force:
+                today = datetime.date.today()
+                cur_targets = [dt.strftime("%Y-%m-%d") for dt in month_date_objs(y, m) if dt <= today]
+                prev_targets = [dt.strftime("%Y-%m-%d") for dt in month_date_objs(y - 1, m) if dt <= today]
+                targets = cur_targets + prev_targets
+            else:
+                data = build_month_period(y, m)
+                targets = list(data["missing_cur"]) + list(data["missing_prev"])
             self._send_json(start_sync_dates(targets, force=force))
-            return
-
-        if path == "/api/sync_month_ranking":
-            y, m = self._parse_ym(qs)
-            if y is None:
-                self._send_json({"error": "年月参数错误"}, 400)
-                return
-            data = build_month_ranking_data(y, m)
-            targets = list(data["missing_cur"]) + list(data["missing_prev"])
-            self._send_json(start_sync_dates(targets, force=False))
             return
 
         if path == "/api/sync_week_ranking":
@@ -1647,7 +1676,7 @@ class Handler(BaseHTTPRequestHandler):
             if not s:
                 self._send_json({"error": "日期参数错误"}, 400)
                 return
-            data = build_week_ranking_data(s)
+            data = build_week_period(s)
             targets = list(data["missing_cur"]) + list(data["missing_prev"])
             self._send_json(start_sync_dates(targets, force=False))
             return
@@ -1658,7 +1687,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "年月参数错误"}, 400)
                 return
             try:
-                out_path, filename, _ = build_month_daily_xlsx(build_month_data(y, m))
+                data = build_month_period(y, m)
+                fn = f"开封市乡镇空气质量月报_{y}年{m}月.xlsx"
+                out_path, filename, _ = build_period_workbook_xlsx(data, fn)
                 self._send_json({"ok": True, "path": out_path, "filename": filename, "dir": CITY_EXCEL_OUT_DIR})
             except Exception as e:
                 self._send_json({"error": str(e)}, 500)
@@ -1670,7 +1701,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "年月参数错误"}, 400)
                 return
             try:
-                out_path, filename, _ = build_month_ranking_xlsx(build_month_ranking_data(y, m))
+                data = build_month_period(y, m)
+                fn = f"开封市71乡镇月排名_{y}年{m}月.xlsx"
+                out_path, filename, _ = build_period_workbook_xlsx(data, fn)
                 self._send_json({"ok": True, "path": out_path, "filename": filename, "dir": CITY_EXCEL_OUT_DIR})
             except Exception as e:
                 self._send_json({"error": str(e)}, 500)
@@ -1682,7 +1715,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "日期参数错误"}, 400)
                 return
             try:
-                out_path, filename, _ = build_week_ranking_xlsx(build_week_ranking_data(s))
+                data = build_week_period(s)
+                fn = f"开封市71乡镇周排名_{data['start']}至{data['end']}.xlsx"
+                out_path, filename, _ = build_period_workbook_xlsx(data, fn)
                 self._send_json({"ok": True, "path": out_path, "filename": filename, "dir": CITY_EXCEL_OUT_DIR})
             except Exception as e:
                 self._send_json({"error": str(e)}, 500)
