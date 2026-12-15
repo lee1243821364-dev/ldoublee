@@ -328,29 +328,45 @@ def save_day(date_str, data):
         json.dump(data, f, ensure_ascii=False)
 
 
+def day_has_missing(day_dict):
+    if not isinstance(day_dict, dict) or not day_dict:
+        return True
+    for st in ALL_STATIONS:
+        item = day_dict.get(st["mn"]) or {}
+        if to_int_zero(item.get("pm25")) <= 0 or to_int_zero(item.get("pm10")) <= 0:
+            return True
+    return False
+
+
 def fetch_and_save_day(date_str, force=False):
-    if not force:
-        cached = load_day(date_str)
-        if cached:
-            return cached
+    existing = load_day(date_str)
+    if existing:
+        if not force:
+            return existing
+        if not day_has_missing(existing):
+            return existing
     records = fetch_day_report_from_server(date_str, retries=2)
     if not records:
-        return None
+        return existing
     by_mn = {str(r.get("MN", "")).strip(): r for r in records if str(r.get("MN", "")).strip()}
     result = {}
     valid = 0
     for st in ALL_STATIONS:
         mn = st["mn"]
+        old_item = existing.get(mn, {}) if isinstance(existing, dict) else {}
+        old_p25 = to_int_zero(old_item.get("pm25"))
+        old_p10 = to_int_zero(old_item.get("pm10"))
         rec = by_mn.get(mn)
-        p25 = to_int_zero(rec.get("PM25_24H")) if rec else 0
-        p10 = to_int_zero(rec.get("PM10_24H")) if rec else 0
+        p25 = old_p25 if old_p25 > 0 else (to_int_zero(rec.get("PM25_24H")) if rec else 0)
+        p10 = old_p10 if old_p10 > 0 else (to_int_zero(rec.get("PM10_24H")) if rec else 0)
         if p25 > 0 or p10 > 0:
             valid += 1
         result[mn] = {"pm25": p25, "pm10": p10}
     if valid > 0:
-        save_day(date_str, result)
+        if existing is None or result != existing:
+            save_day(date_str, result)
         return result
-    return None
+    return existing
 
 
 # ================= 核心计算引擎（月/周完全统一） =================
@@ -1067,7 +1083,7 @@ tr.self-row td.avg-col{background:#bbf7d0!important}
       </select>
       <button class="btn" onclick="loadMonth()">查询</button>
       <button class="btn sec" id="btn-fill" onclick="syncMonth(false)">补全缺失日期（含去年同月）</button>
-      <button class="btn sec" id="btn-force" onclick="syncMonth(true)">联网重拉该月</button>
+      <button class="btn sec" id="btn-force" onclick="syncMonth(true)">补拉缺测站点</button>
       <button class="btn green" id="btn-export" onclick="exportMonth()">导出该月Excel</button>
       <div class="tip" id="tip"></div>
     </div>
@@ -1270,12 +1286,12 @@ function syncMonth(force){
   const y = $('year-select').value, m = $('month-select').value;
   $('btn-fill').disabled = true;
   $('btn-force').disabled = true;
-  setTip('tip', force ? `正在联网重拉 ${y}年${m}月...` : `正在补全 ${y}年${m}月 及去年同月缺失日报...`);
+  setTip('tip', force ? `正在补拉 ${y}年${m}月 缺测站点（已有数据保持不变）...` : `正在补全 ${y}年${m}月 及去年同月缺失日报...`);
   fetch(`/api/sync?year=${y}&month=${m}&force=${force?1:0}`, {method:'POST'})
     .then(r=>r.json())
     .then(job=>{
       if(job.error){ setTip('tip', '失败：'+job.error, 'err'); $('btn-fill').disabled=false; $('btn-force').disabled=false; return; }
-      if(job.total === 0){ setTip('tip', `${y}年${m}月 及去年同月均已完整。`, 'ok'); $('btn-fill').disabled=false; $('btn-force').disabled=false; loadMonth(); return; }
+      if(job.total === 0){ setTip('tip', `${y}年${m}月 及去年同月全部站点均已完整，无需拉取。`, 'ok'); $('btn-fill').disabled=false; $('btn-force').disabled=false; loadMonth(); return; }
       pollJob(job.job_id, 'tip', ()=>{ $('btn-fill').disabled=false; $('btn-force').disabled=false; loadMonth(); });
     })
     .catch(e=>{ setTip('tip', '请求异常：'+e, 'err'); $('btn-fill').disabled=false; $('btn-force').disabled=false; });
@@ -1662,8 +1678,16 @@ class Handler(BaseHTTPRequestHandler):
             force = qs.get("force", ["0"])[0] in ("1", "true", "True")
             if force:
                 today = datetime.date.today()
-                cur_targets = [dt.strftime("%Y-%m-%d") for dt in month_date_objs(y, m) if dt <= today]
-                prev_targets = [dt.strftime("%Y-%m-%d") for dt in month_date_objs(y - 1, m) if dt <= today]
+                cur_targets = [
+                    dt.strftime("%Y-%m-%d")
+                    for dt in month_date_objs(y, m)
+                    if dt <= today and day_has_missing(load_day(dt.strftime("%Y-%m-%d")))
+                ]
+                prev_targets = [
+                    dt.strftime("%Y-%m-%d")
+                    for dt in month_date_objs(y - 1, m)
+                    if dt <= today and day_has_missing(load_day(dt.strftime("%Y-%m-%d")))
+                ]
                 targets = cur_targets + prev_targets
             else:
                 data = build_month_period(y, m)

@@ -344,16 +344,77 @@ def save_hourly_cache(date_str, data):
 
 
 def fetch_24h_tongxu(date_str, force=False):
-    """拉取通许 11 乡镇 + 6 个周边/县城参照站全天 24 小时逐时 PM2.5 / PM10（3 并发）。"""
-    if not force:
-        cached = load_hourly_cache(date_str)
-        if cached and cached.get("date") == date_str and cached.get("schema_v") == CACHE_SCHEMA_V:
-            return cached, True
-
-    print(f">>> 开始拉取 {date_str} 24小时逐时数据（3 并发）...", flush=True)
+    """拉取通许 11 乡镇 + 6 个周边/县城参照站全天 24 小时逐时 PM2.5 / PM10（3 并发，不覆盖已有有效数据）。"""
     all_target = TONGXU_STATIONS + REF_STATIONS
     target_mns = {s["mn"] for s in all_target}
     hourly = {s["mn"]: {"pm25": [None] * 24, "pm10": [None] * 24} for s in all_target}
+
+    cached = load_hourly_cache(date_str)
+    if not (cached and cached.get("date") == date_str):
+        cached = None
+    if cached:
+        cached_hourly = cached.get("hourly") or {}
+        for s in all_target:
+            mn = s["mn"]
+            old_st = cached_hourly.get(mn) or {}
+            old_p25 = old_st.get("pm25")
+            old_p10 = old_st.get("pm10")
+            if isinstance(old_p25, list) and len(old_p25) == 24:
+                for h in range(24):
+                    if old_p25[h] is not None:
+                        hourly[mn]["pm25"][h] = old_p25[h]
+            if isinstance(old_p10, list) and len(old_p10) == 24:
+                for h in range(24):
+                    if old_p10[h] is not None:
+                        hourly[mn]["pm10"][h] = old_p10[h]
+
+    now = datetime.datetime.now()
+    today_str = now.strftime("%Y-%m-%d")
+    if date_str > today_str:
+        max_hour = -1
+    elif date_str == today_str:
+        max_hour = now.hour
+    else:
+        max_hour = 23
+
+    def hour_has_missing(h):
+        return any(
+            hourly[s["mn"]]["pm25"][h] is None or hourly[s["mn"]]["pm10"][h] is None
+            for s in all_target
+        )
+
+    def hour_is_empty(h):
+        return all(
+            hourly[s["mn"]]["pm25"][h] is None and hourly[s["mn"]]["pm10"][h] is None
+            for s in all_target
+        )
+
+    if max_hour < 0:
+        hours_to_fetch = []
+    elif not force and cached and cached.get("schema_v") == CACHE_SCHEMA_V:
+        if date_str < today_str:
+            hours_to_fetch = []
+        else:
+            hours_to_fetch = [h for h in range(0, max_hour + 1) if hour_is_empty(h)]
+    else:
+        hours_to_fetch = [h for h in range(0, max_hour + 1) if hour_has_missing(h)]
+
+    skipped_hours = (max_hour + 1) - len(hours_to_fetch) if max_hour >= 0 else 0
+
+    if not hours_to_fetch:
+        base_payload = cached if cached else {
+            "schema_v": CACHE_SCHEMA_V,
+            "date": date_str,
+            "updated_at": "",
+            "hourly": hourly,
+        }
+        payload_out = dict(base_payload)
+        payload_out["hourly"] = hourly
+        payload_out["_fetched_hours"] = 0
+        payload_out["_skipped_hours"] = skipped_hours
+        return payload_out, True
+
+    print(f">>> 开始拉取 {date_str} 缺失时段 {hours_to_fetch}（跳过 {skipped_hours} 个已有时段，3 并发）...", flush=True)
 
     def task(hour):
         recs = fetch_hour_from_server(f"{date_str} {hour:02d}:00:00")
@@ -365,12 +426,14 @@ def fetch_24h_tongxu(date_str, force=False):
         return hour, found
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
-        futures = [executor.submit(task, h) for h in range(24)]
+        futures = [executor.submit(task, h) for h in hours_to_fetch]
         for fut in concurrent.futures.as_completed(futures):
             h, found = fut.result()
             for mn, (p25, p10) in found.items():
-                hourly[mn]["pm25"][h] = p25
-                hourly[mn]["pm10"][h] = p10
+                if hourly[mn]["pm25"][h] is None and p25 is not None:
+                    hourly[mn]["pm25"][h] = p25
+                if hourly[mn]["pm10"][h] is None and p10 is not None:
+                    hourly[mn]["pm10"][h] = p10
 
     payload = {
         "schema_v": CACHE_SCHEMA_V,
@@ -385,8 +448,11 @@ def fetch_24h_tongxu(date_str, force=False):
     )
     if has_any:
         save_hourly_cache(date_str, payload)
-    print(f">>> 完成 {date_str} 24小时拉取。", flush=True)
-    return payload, False
+    print(f">>> 完成 {date_str} 缺失时段拉取（新拉 {len(hours_to_fetch)} 个，保留 {skipped_hours} 个）。", flush=True)
+    payload_out = dict(payload)
+    payload_out["_fetched_hours"] = len(hours_to_fetch)
+    payload_out["_skipped_hours"] = skipped_hours
+    return payload_out, False
 
 
 # ================= 按日统计组装 & Excel 导出 =================
@@ -479,6 +545,8 @@ def build_daily_response(date_str, force=False):
     return {
         "date": date_str,
         "from_cache": from_cache,
+        "fetched_hours": payload.get("_fetched_hours", 0),
+        "skipped_hours": payload.get("_skipped_hours", 0),
         "updated_at": payload.get("updated_at", ""),
         "rows": rows,
         "ref_rows": ref_rows,
@@ -1177,7 +1245,7 @@ td.worst-cell,tr.self-row td.worst-cell{background:#fff1f2!important;color:#be12
       <label for="daily-date">选择日期：</label>
       <input type="date" id="daily-date">
       <button class="btn" id="btn-daily-load" onclick="loadDaily(false)">查询</button>
-      <button class="btn sec" id="btn-daily-force" onclick="loadDaily(true)">强制重拉</button>
+      <button class="btn sec" id="btn-daily-force" onclick="loadDaily(true)">补拉缺失时段</button>
       <label><input type="checkbox" id="chk-show-ref" checked onchange="reRenderDaily()"> 显示周边及县城参照站</label>
       <button class="btn green" id="btn-daily-excel" onclick="exportDailyExcel()">导出小时统计Excel</button>
       <button class="btn green" id="btn-cz-excel" onclick="exportChangzhiExcel()">生成长智镇24小时Excel</button>
@@ -1286,13 +1354,16 @@ function loadDaily(force){
   if(!dateStr){ setDailyStatus('请先选择日期', 'err'); return; }
   $('btn-daily-load').disabled = true;
   $('btn-daily-force').disabled = true;
-  setDailyStatus(force ? `正在联网重拉 ${dateStr} 24小时数据...` : `正在加载 ${dateStr} 24小时数据...`);
+  setDailyStatus(force ? `正在补拉 ${dateStr} 缺失时段（已有数据保持不变）...` : `正在加载 ${dateStr} 24小时数据...`);
   fetch(`/api/daily?date=${encodeURIComponent(dateStr)}&force=${force?1:0}`)
     .then(r=>r.json())
     .then(d=>{
       if(d.error){ setDailyStatus('加载失败：'+d.error, 'err'); return; }
       lastDailyData = d;
-      setDailyStatus(`${d.date} 加载完成（${d.from_cache ? '本机缓存' : '联网拉取'}）`, 'ok');
+      const msg = d.fetched_hours > 0
+        ? `${d.date} 加载完成（新拉 ${d.fetched_hours} 个缺失时段，保留 ${d.skipped_hours} 个已有时段）`
+        : `${d.date} 加载完成（本机缓存，无需联网拉取）`;
+      setDailyStatus(msg, 'ok');
       reRenderDaily();
     })
     .catch(e=> setDailyStatus('请求异常：'+e, 'err'))
