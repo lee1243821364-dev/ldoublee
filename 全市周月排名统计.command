@@ -19,6 +19,7 @@ import os
 import re
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -44,11 +45,16 @@ class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
 
 # ================= 基础配置 =================
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+from access_guard import AccessGuard
 CITY_DAILY_DIR = os.path.join(BASE_DIR, "全市日报数据")
 CITY_EXCEL_OUT_DIR = os.path.join(BASE_DIR, "全市月报Excel")
 
 for _d in (CITY_DAILY_DIR, CITY_EXCEL_OUT_DIR):
     os.makedirs(_d, exist_ok=True)
+
+GUARD = AccessGuard(BASE_DIR, site_name="全市周月排名统计")
 
 SOAP_URL = "http://211.142.110.42:9874/AirData.asmx"
 SOAP_USER = "comleader"
@@ -304,6 +310,14 @@ def fetch_day_report_from_server(date_str, retries=2):
     return []
 
 
+def latest_publishable_day(now=None):
+    """日报于次日 09:00 后才发布前一日数据：09:00 前截止前天，09:00 及之后截止昨天。"""
+    now = now or datetime.datetime.now()
+    if now.hour >= 9:
+        return now.date() - datetime.timedelta(days=1)
+    return now.date() - datetime.timedelta(days=2)
+
+
 # ================= 本地日报缓存 =================
 def day_file_path(date_str):
     y, m, d = date_str.split("-")
@@ -340,6 +354,8 @@ def day_has_missing(day_dict):
 
 def fetch_and_save_day(date_str, force=False):
     existing = load_day(date_str)
+    if date_str > latest_publishable_day().strftime("%Y-%m-%d"):
+        return existing
     if existing:
         if not force:
             return existing
@@ -377,7 +393,7 @@ def build_period_data(cur_dts, prev_dts, cur_year, prev_year, period_label, rank
       - pm10_daily: 今年每日 + 今年均值
       - ranking: 71 乡镇排名（PM10绝对值排序*0.4 + PM2.5绝对值排序*0.4 + 同期PM2.5对比[今年/去年]排序*0.2）
     """
-    today = datetime.date.today()
+    cutoff = latest_publishable_day()
 
     cur_map = {}
     missing_cur = []
@@ -386,7 +402,7 @@ def build_period_data(cur_dts, prev_dts, cur_year, prev_year, period_label, rank
         cached = load_day(ds)
         if cached:
             cur_map[ds] = cached
-        elif dt <= today:
+        elif dt <= cutoff:
             missing_cur.append(ds)
 
     prev_map = {}
@@ -398,7 +414,7 @@ def build_period_data(cur_dts, prev_dts, cur_year, prev_year, period_label, rank
         cached = load_day(pds)
         if cached:
             prev_map[pds] = cached
-        elif pdt <= today:
+        elif pdt <= cutoff:
             missing_prev.append(pds)
 
     cur_date_strs = [dt.strftime("%Y-%m-%d") for dt in cur_dts]
@@ -528,6 +544,7 @@ def build_period_data(cur_dts, prev_dts, cur_year, prev_year, period_label, rank
         "total_prev_days": len([p for p in prev_dts if p is not None]),
         "missing_cur": missing_cur,
         "missing_prev": missing_prev,
+        "latest_publishable_date": cutoff.strftime("%Y-%m-%d"),
         "pm25_daily": pm25_daily_rows,
         "pm10_daily": pm10_daily_rows,
         "ranking": ranking_rows,
@@ -1233,7 +1250,8 @@ function loadMonth(){
       if(d.error){ setTip('tip', '错误：'+d.error, 'err'); return; }
       lastDailyData = d;
       const miss = d.missing_cur.length + d.missing_prev.length;
-      const missTxt = miss > 0 ? `（今年缺 ${d.missing_cur.length} 天，去年同月缺 ${d.missing_prev.length} 天）` : '（数据完整）';
+      const cutoffNote = d.latest_publishable_date ? `截至 ${d.latest_publishable_date}，` : '';
+      const missTxt = miss > 0 ? `（${cutoffNote}今年缺 ${d.missing_cur.length} 天，去年同月缺 ${d.missing_prev.length} 天）` : `（${cutoffNote}数据完整）`;
       setTip('tip', `${y}年${m}月：今年已缓存 ${d.cur_days}/${d.total_cur_days} 天，去年同月 ${d.prev_days}/${d.total_prev_days} 天 ${missTxt}`, d.cur_days>0 ? 'ok' : '');
       renderMonthDaily();
     })
@@ -1365,7 +1383,8 @@ function loadMonthRanking(){
       if(d.error){ setTip('mr-tip', '错误：'+d.error, 'err'); return; }
       lastMRData = d;
       const miss = d.missing_cur.length + d.missing_prev.length;
-      const missTxt = miss > 0 ? `（本月缺 ${d.missing_cur.length} 天，去年同月缺 ${d.missing_prev.length} 天）` : '（数据完整）';
+      const cutoffNote = d.latest_publishable_date ? `截至 ${d.latest_publishable_date}，` : '';
+      const missTxt = miss > 0 ? `（${cutoffNote}本月缺 ${d.missing_cur.length} 天，去年同月缺 ${d.missing_prev.length} 天）` : `（${cutoffNote}数据完整）`;
       setTip('mr-tip', `${y}年${m}月：今年已统计 ${d.cur_days} 天，去年同月已统计 ${d.prev_days} 天 ${missTxt}`, d.cur_days>0 ? 'ok' : '');
       renderMonthRanking();
     })
@@ -1469,7 +1488,8 @@ function loadWeekRanking(){
       if(d.error){ setTip('wr-tip', '错误：'+d.error, 'err'); return; }
       lastWRData = d;
       const miss = d.missing_cur.length + d.missing_prev.length;
-      const missTxt = miss > 0 ? `（本周缺 ${d.missing_cur.length} 天，去年同日缺 ${d.missing_prev.length} 天）` : '（数据完整）';
+      const cutoffNote = d.latest_publishable_date ? `截至 ${d.latest_publishable_date}，` : '';
+      const missTxt = miss > 0 ? `（${cutoffNote}本周缺 ${d.missing_cur.length} 天，去年同日缺 ${d.missing_prev.length} 天）` : `（${cutoffNote}数据完整）`;
       setTip('wr-tip', `${d.start} ~ ${d.end}（对比去年同日 ${d.prev_range}）：今年已统计 ${d.cur_days} 天，去年同日已统计 ${d.prev_days} 天 ${missTxt}`, d.cur_days>0 ? 'ok' : '');
       renderWeekRanking();
     })
@@ -1517,6 +1537,7 @@ fillYearMonth('year-select', 'month-select');
 fillYearMonth('mr-year', 'mr-month');
 initWeekYear();
 loadMonth();
+setInterval(()=>fetch('/api/heartbeat').then(r=>r.json()).then(d=>{if(d&&d.blocked)location.reload();}).catch(()=>{}), 60000);
 </script>
 </body>
 </html>
@@ -1536,6 +1557,8 @@ class Handler(BaseHTTPRequestHandler):
         if headers:
             for k, v in headers.items():
                 self.send_header(k, v)
+        for c in getattr(self, "_guard_cookies", ()):
+            self.send_header("Set-Cookie", c)
         self.end_headers()
         self.wfile.write(data)
 
@@ -1574,6 +1597,8 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
+        if GUARD.handle_request(self, "GET", path, qs):
+            return
 
         if path in ("/", "/index.html"):
             self._send(PAGE_HTML)
@@ -1669,6 +1694,8 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
+        if GUARD.handle_request(self, "POST", path, qs):
+            return
 
         if path in ("/api/sync", "/api/sync_month_ranking"):
             y, m = self._parse_ym(qs)
@@ -1677,16 +1704,16 @@ class Handler(BaseHTTPRequestHandler):
                 return
             force = qs.get("force", ["0"])[0] in ("1", "true", "True")
             if force:
-                today = datetime.date.today()
+                cutoff = latest_publishable_day()
                 cur_targets = [
                     dt.strftime("%Y-%m-%d")
                     for dt in month_date_objs(y, m)
-                    if dt <= today and day_has_missing(load_day(dt.strftime("%Y-%m-%d")))
+                    if dt <= cutoff and day_has_missing(load_day(dt.strftime("%Y-%m-%d")))
                 ]
                 prev_targets = [
                     dt.strftime("%Y-%m-%d")
                     for dt in month_date_objs(y - 1, m)
-                    if dt <= today and day_has_missing(load_day(dt.strftime("%Y-%m-%d")))
+                    if dt <= cutoff and day_has_missing(load_day(dt.strftime("%Y-%m-%d")))
                 ]
                 targets = cur_targets + prev_targets
             else:

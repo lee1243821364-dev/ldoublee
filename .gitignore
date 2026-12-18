@@ -11,3 +11,5 @@ __pycache__/
 2_base_apk/
 http_raw.txt
 http_2raw.txt
+访客与设备权限.json
+访客与设备权限.lock

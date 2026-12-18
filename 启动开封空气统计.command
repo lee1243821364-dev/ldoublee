@@ -21,6 +21,7 @@ import os
 import re
 import socket
 import subprocess
+import sys
 import time
 import urllib.request
 import webbrowser
@@ -43,12 +44,17 @@ class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
 
 # ================= 基础配置 =================
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+from access_guard import AccessGuard
 HOURLY_CACHE_DIR = os.path.join(BASE_DIR, "小时数据缓存")
 CHANGZHI_HOURLY_OUT_DIR = os.path.join(BASE_DIR, "长智镇小时数据")
 DAILY_EXCEL_OUT_DIR = os.path.join(BASE_DIR, "按日统计Excel")
 
 for _d in (HOURLY_CACHE_DIR, CHANGZHI_HOURLY_OUT_DIR, DAILY_EXCEL_OUT_DIR):
     os.makedirs(_d, exist_ok=True)
+
+GUARD = AccessGuard(BASE_DIR, site_name="长智镇24小时统计")
 
 SOAP_URL = "http://211.142.110.42:9874/AirData.asmx"
 SOAP_USER = "comleader"
@@ -1715,6 +1721,7 @@ function renderHourlyBoard(){
 initDailyDate();
 initThresholds();
 toggleAutoRefresh();
+setInterval(()=>fetch('/api/heartbeat').then(r=>r.json()).then(d=>{if(d&&d.blocked)location.reload();}).catch(()=>{}), 60000);
 </script>
 </body>
 </html>
@@ -1734,6 +1741,8 @@ class Handler(BaseHTTPRequestHandler):
         if headers:
             for k, v in headers.items():
                 self.send_header(k, v)
+        for c in getattr(self, "_guard_cookies", ()):
+            self.send_header("Set-Cookie", c)
         self.end_headers()
         self.wfile.write(data)
 
@@ -1754,6 +1763,8 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
+        if GUARD.handle_request(self, "GET", path, qs):
+            return
 
         if path in ("/", "/index.html"):
             self._send(PAGE_HTML)
@@ -1820,6 +1831,8 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
+        if GUARD.handle_request(self, "POST", path, qs):
+            return
 
         if path == "/api/export_changzhi_hourly":
             self._handle_export_changzhi(qs)
