@@ -1,0 +1,10 @@
+{
+  "appId": "com.kaifeng.airstats",
+  "appName": "开封空气统计",
+  "webDir": "www",
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}

@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>开封空气统计</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="app-title-wrap">
+      <span class="app-title-bar"></span>
+      <h1 id="header-title">按日统计 · 通许24小时</h1>
+    </div>
+    <span class="mode-badge" id="env-badge">独立运行</span>
+  </header>
+
+  <main class="app-main">
+    <!-- ==================== Tab 1: 按日24小时（通许11乡镇 + 长智镇 + 参照站） ==================== -->
+    <section id="panel-daily" class="tab-panel active">
+      <div class="toolbar">
+        <button class="btn sec" onclick="selectQuickDate(0)">今日</button>
+        <button class="btn sec" onclick="selectQuickDate(-1)">昨日</button>
+        <input type="date" id="daily-date">
+        <button class="btn" id="btn-daily-load" onclick="loadDaily(false)">查询</button>
+        <button class="btn sec" id="btn-daily-force" onclick="loadDaily(true)">补拉缺失时段</button>
+        <label><input type="checkbox" id="chk-show-ref" checked onchange="reRenderDaily()"> 显示参照站</label>
+        <button class="btn green" id="btn-daily-excel" onclick="exportDaily11Excel()">导出小时统计Excel</button>
+        <button class="btn green" id="btn-cz-excel" onclick="exportChangzhiExcel()">长智镇24h Excel</button>
+        <div class="status-bar" id="daily-status"></div>
+      </div>
+
+      <div class="card">
+        <h2>长智镇 24 小时逐时数据</h2>
+        <div class="table-wrap" id="cz-hourly-wrap"><div class="empty">点击「查询」加载数据</div></div>
+      </div>
+
+      <div class="card">
+        <h2>通许县 11 乡镇 24 小时逐时 PM2.5（μg/m³）</h2>
+        <div class="table-wrap" id="tx-pm25-wrap"><div class="empty">暂无数据</div></div>
+      </div>
+
+      <div class="card">
+        <h2>通许县 11 乡镇 24 小时逐时 PM10（μg/m³）</h2>
+        <div class="table-wrap" id="tx-pm10-wrap"><div class="empty">暂无数据</div></div>
+      </div>
+    </section>
+
+    <!-- ==================== Tab 2: 实时盯盘 · 气象溯源 · 预警巡检 ==================== -->
+    <section id="panel-realtime" class="tab-panel">
+      <div class="toolbar">
+        <button class="btn" id="btn-rt-refresh" onclick="loadRealtime()">立即刷新</button>
+        <label><input type="checkbox" id="chk-auto-rt" checked onchange="toggleAutoRefresh()"> 5分钟自动刷新</label>
+        <label>PM2.5阈值 <input type="number" id="thr-pm25" value="75" min="10" max="500" onchange="saveThresholds()"></label>
+        <label>PM10阈值 <input type="number" id="thr-pm10" value="150" min="20" max="800" onchange="saveThresholds()"></label>
+        <label>预警范围
+          <select id="alert-scope" onchange="renderRealtime()">
+            <option value="tongxu">仅通许及周边参照站</option>
+            <option value="all">全市全部站点</option>
+          </select>
+        </label>
+        <div class="status-bar" id="rt-status"></div>
+      </div>
+
+      <div class="grid-3" id="rt-summary-cards"></div>
+
+      <div class="card">
+        <h2>实时异常与质控告警中心</h2>
+        <div class="alert-grid" id="rt-alerts"><div class="empty">点击「立即刷新」获取实时监控数据</div></div>
+      </div>
+
+      <div class="card">
+        <h2>5 分钟级实时盯盘（17 个市/县标准站 · 含通许地税局/实验小学）</h2>
+        <div class="table-wrap" id="rt-minute-wrap"><div class="empty">暂无数据</div></div>
+      </div>
+
+      <div class="card">
+        <h2>最新整点全站点六参看板</h2>
+        <div class="filter-pills" id="rt-cat-pills">
+          <button class="pill-btn active" data-cat="tongxu_all" onclick="setHourlyCat('tongxu_all')">通许11乡镇+参照站</button>
+          <button class="pill-btn" data-cat="tongxu_11" onclick="setHourlyCat('tongxu_11')">仅通许11考核乡镇</button>
+          <button class="pill-btn" data-cat="county_town_park" onclick="setHourlyCat('county_town_park')">各县城关镇/产业园</button>
+          <button class="pill-btn" data-cat="all" onclick="setHourlyCat('all')">全市全部站点(116站)</button>
+        </div>
+        <div class="table-wrap" id="rt-hourly-wrap"><div class="empty">暂无数据</div></div>
+      </div>
+    </section>
+
+    <!-- ==================== Tab 3: 全市 71 乡镇按月日报 ==================== -->
+    <section id="panel-citydaily" class="tab-panel">
+      <div class="toolbar">
+        <select id="cd-year" onchange="loadCityMonth()"></select>
+        <select id="cd-month" onchange="loadCityMonth()"></select>
+        <select id="cd-county" onchange="renderCityMonthDaily()">
+          <option value="">全市71乡镇</option>
+          <option value="杞县">杞县</option>
+          <option value="通许县">通许县</option>
+          <option value="尉氏县">尉氏县</option>
+          <option value="祥符区">祥符区</option>
+          <option value="兰考县">兰考县</option>
+        </select>
+        <button class="btn" onclick="loadCityMonth()">查询</button>
+        <button class="btn sec" id="btn-cd-fill" onclick="syncCityMonth(false)">补全缺失日期(含去年)</button>
+        <button class="btn sec" id="btn-cd-force" onclick="syncCityMonth(true)">补拉缺测站点</button>
+        <button class="btn green" id="btn-cd-export" onclick="exportCityMonth()">导出该月Excel</button>
+        <div class="status-bar" id="cd-tip"></div>
+      </div>
+      <div id="cd-result"><div class="card"><div class="empty">首次使用请点击「补全缺失日期(含去年)」拉取日报</div></div></div>
+    </section>
+
+    <!-- ==================== Tab 4: 全市 71 乡镇月排名 ==================== -->
+    <section id="panel-mrank" class="tab-panel">
+      <div class="toolbar">
+        <select id="mr-year" onchange="loadMonthRanking()"></select>
+        <select id="mr-month" onchange="loadMonthRanking()"></select>
+        <select id="mr-county" onchange="renderMonthRanking()">
+          <option value="">全市71乡镇</option>
+          <option value="杞县">杞县</option>
+          <option value="通许县">通许县</option>
+          <option value="尉氏县">尉氏县</option>
+          <option value="祥符区">祥符区</option>
+          <option value="兰考县">兰考县</option>
+        </select>
+        <select id="mr-sort" onchange="renderMonthRanking()">
+          <option value="idx">按乡镇顺序(1~71)</option>
+          <option value="rank">按最终排名(第1名起)</option>
+        </select>
+        <button class="btn" onclick="loadMonthRanking()">查询</button>
+        <button class="btn sec" id="btn-mr-sync" onclick="syncMonthRanking()">补全缺失数据</button>
+        <button class="btn green" id="btn-mr-export" onclick="exportMonthRanking()">导出月排名Excel</button>
+        <div class="status-bar" id="mr-tip"></div>
+      </div>
+      <div id="mr-result"><div class="card"><div class="empty">请选择年月并点击「查询」或「补全缺失数据」</div></div></div>
+    </section>
+
+    <!-- ==================== Tab 5: 全市 71 乡镇周排名（周日~周六） ==================== -->
+    <section id="panel-wrank" class="tab-panel">
+      <div class="toolbar">
+        <button class="btn sec" onclick="selectQuickWeek(0)">本周</button>
+        <button class="btn sec" onclick="selectQuickWeek(-1)">上周</button>
+        <select id="wr-year" onchange="populateWeeks(true)"></select>
+        <select id="wr-week" onchange="loadWeekRanking()"></select>
+        <select id="wr-county" onchange="renderWeekRanking()">
+          <option value="">全市71乡镇</option>
+          <option value="杞县">杞县</option>
+          <option value="通许县">通许县</option>
+          <option value="尉氏县">尉氏县</option>
+          <option value="祥符区">祥符区</option>
+          <option value="兰考县">兰考县</option>
+        </select>
+        <select id="wr-sort" onchange="renderWeekRanking()">
+          <option value="idx">按乡镇顺序(1~71)</option>
+          <option value="rank">按最终排名(第1名起)</option>
+        </select>
+        <button class="btn" onclick="loadWeekRanking()">查询</button>
+        <button class="btn sec" id="btn-wr-sync" onclick="syncWeekRanking()">补全缺失数据</button>
+        <button class="btn green" id="btn-wr-export" onclick="exportWeekRanking()">导出周排名Excel</button>
+        <div class="status-bar" id="wr-tip"></div>
+      </div>
+      <div id="wr-result"><div class="card"><div class="empty">请选择自然周并点击「查询」或「补全缺失数据」</div></div></div>
+    </section>
+  </main>
+
+  <!-- 底部 5 页签导航栏 -->
+  <nav class="bottom-nav">
+    <button class="nav-item active" id="nav-daily" onclick="switchAppTab('daily')">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+      <span>按日24h</span>
+    </button>
+    <button class="nav-item" id="nav-realtime" onclick="switchAppTab('realtime')">
+      <svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      <span>实时盯盘</span>
+    </button>
+    <button class="nav-item" id="nav-citydaily" onclick="switchAppTab('citydaily')">
+      <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+      <span>全市日报</span>
+    </button>
+    <button class="nav-item" id="nav-mrank" onclick="switchAppTab('mrank')">
+      <svg viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+      <span>月排名</span>
+    </button>
+    <button class="nav-item" id="nav-wrank" onclick="switchAppTab('wrank')">
+      <svg viewBox="0 0 24 24"><path d="M8 21h8"/><path d="M12 17v4"/><path d="M7 4h10v5a5 5 0 0 1-10 0V4z"/><path d="M17 5h2a2 2 0 0 1 0 4h-2"/><path d="M7 5H5a2 2 0 0 0 0 4h2"/></svg>
+      <span>周排名</span>
+    </button>
+  </nav>
+
+  <!-- Capacitor 原生桥接（原生打包时由 Capacitor 自动注入，浏览器预览时无此文件亦正常运行） -->
+  <script src="capacitor.js" onerror="void 0"></script>
+  <script src="stations.js"></script>
+  <script src="xlsx_builder.js"></script>
+  <script src="storage.js"></script>
+  <script src="soap_api.js"></script>
+  <script src="core_logic.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

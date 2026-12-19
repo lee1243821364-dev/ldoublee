@@ -1,0 +1,151 @@
+name: Build Android APK & iOS IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: 编译安卓安装包 (.apk)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install Capacitor & Generate Android Project
+        working-directory: mobile-app
+        run: |
+          npm install
+          npx cap add android
+          npx @capacitor/assets generate --android --iconBackgroundColor '#0f2942' --splashBackgroundColor '#0f2942' || true
+          python3 scripts/configure_native.py android
+          npx cap sync android
+
+      - name: Build Signed Release APK
+        working-directory: mobile-app/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk ../开封空气统计-Android.apk
+          ls -lh ../开封空气统计-Android.apk
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 开封空气统计-Android-APK
+          path: mobile-app/开封空气统计-Android.apk
+          if-no-files-found: error
+
+  build-ios:
+    name: 编译苹果安装包 (.ipa)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Capacitor & Generate iOS Project
+        working-directory: mobile-app
+        env:
+          LANG: en_US.UTF-8
+          LC_ALL: en_US.UTF-8
+        run: |
+          npm install
+          npx cap add ios
+          npx @capacitor/assets generate --ios --iconBackgroundColor '#0f2942' --splashBackgroundColor '#0f2942' || true
+          python3 scripts/configure_native.py ios
+          npx cap sync ios
+
+      - name: Build Unsigned iOS IPA (for Sideloadly / AltStore / SideStore)
+        working-directory: mobile-app/ios/App
+        env:
+          LANG: en_US.UTF-8
+          LC_ALL: en_US.UTF-8
+        run: |
+          if [ -f "Podfile" ] && [ ! -d "App.xcworkspace" ]; then
+            pod install
+          fi
+          if [ -d "App.xcworkspace" ]; then
+            xcodebuild -workspace App.xcworkspace \
+              -scheme App \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination 'generic/platform=iOS' \
+              -derivedDataPath build \
+              CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_ALLOWED=NO \
+              EXPANDED_CODE_SIGN_IDENTITY="" \
+              AD_HOC_CODE_SIGNING_ALLOWED=YES \
+              build
+          else
+            xcodebuild -project App.xcodeproj \
+              -scheme App \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination 'generic/platform=iOS' \
+              -derivedDataPath build \
+              CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_ALLOWED=NO \
+              EXPANDED_CODE_SIGN_IDENTITY="" \
+              AD_HOC_CODE_SIGNING_ALLOWED=YES \
+              build
+          fi
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/App.app Payload/
+          zip -qry ../../开封空气统计-iOS自签包.ipa Payload
+          ls -lh ../../开封空气统计-iOS自签包.ipa
+
+      - name: Upload iOS IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 开封空气统计-iOS-IPA
+          path: mobile-app/开封空气统计-iOS自签包.ipa
+          if-no-files-found: error
+
+  publish-release:
+    name: 发布直链下载包 (GitHub Release)
+    needs: [build-android, build-ios]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Built Packages
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-app
+          target_commitish: ${{ github.sha }}
+          name: 开封空气统计 App 最新安装包 (Android + iOS)
+          body: |
+            ### 手机端独立运行安装包（自动云端构建，无需旧手机服务器与 cpolar）
+            - **安卓手机**：直接下载下方 **`开封空气统计-Android.apk`** 到手机点击安装即可（使用固定证书签名，后续更新可直接覆盖安装不丢缓存数据）。
+            - **苹果 iPhone / iPad**：下载下方 **`开封空气统计-iOS自签包.ipa`**，在电脑上用免费工具 **Sideloadly** 或 **AltStore / SideStore** 输入个人 Apple ID 自签安装即可。
+          files: |
+            dist/开封空气统计-Android.apk
+            dist/开封空气统计-iOS自签包.ipa
+          prerelease: false
+          make_latest: true
