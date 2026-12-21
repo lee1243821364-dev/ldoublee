@@ -418,8 +418,6 @@
     const stHdr = { font: { bold: true, size: 10, color: 'FFFFFF' }, fill: '1F3A5F', align: 'center', border: true, wrap: true };
     const stNormC = { font: { size: 10 }, align: 'center', border: true };
     const stNormL = { font: { size: 10 }, align: 'left', border: true };
-    const stSelfC = { font: { bold: true, size: 10, color: '8A4B00' }, fill: 'FFF3CD', align: 'center', border: true };
-    const stSelfL = { font: { bold: true, size: 10, color: '8A4B00' }, fill: 'FFF3CD', align: 'left', border: true };
     const stWorst = { font: { bold: true, size: 10, color: 'B91C1C' }, fill: 'FDE8E8', align: 'center', border: true };
     const stAvgC = { font: { bold: true, size: 10, color: '1B365D' }, fill: 'E8EEF5', align: 'center', border: true };
     const stAvgL = { font: { bold: true, size: 10, color: '1B365D' }, fill: 'E8EEF5', align: 'left', border: true };
@@ -448,29 +446,29 @@
       data.rows.forEach((row, idx) => {
         const r = 3 + idx;
         ws.setRowHeight(r, 21);
-        ws.setCell(r, 1, row.idx, row.is_self ? stSelfC : stNormC);
-        ws.setCell(r, 2, row.short, row.is_self ? stSelfL : stNormL);
+        ws.setCell(r, 1, row.idx, stNormC);
+        ws.setCell(r, 2, row.short, stNormL);
 
         for (let h = 0; h < 24; h++) {
           const val = row[key][h];
           const wr = row[wKey][h];
           if (val === null || val === undefined) {
-            ws.setCell(r, 3 + h, '', row.is_self ? stSelfC : stNormC);
+            ws.setCell(r, 3 + h, '', stNormC);
           } else if (wr) {
             ws.setCell(r, 3 + h, `${val}(倒${wr})`, stWorst);
           } else {
-            ws.setCell(r, 3 + h, val, row.is_self ? stSelfC : stNormC);
+            ws.setCell(r, 3 + h, val, stNormC);
           }
         }
 
         const avgVal = row[avgKey];
         const wAvg = row[wAvgKey];
         if (avgVal === null || avgVal === undefined) {
-          ws.setCell(r, 27, '', row.is_self ? stSelfC : stNormC);
+          ws.setCell(r, 27, '', stNormC);
         } else if (wAvg) {
           ws.setCell(r, 27, `${avgVal}(倒${wAvg})`, stWorst);
         } else {
-          ws.setCell(r, 27, avgVal, row.is_self ? stSelfC : stNormC);
+          ws.setCell(r, 27, avgVal, stNormC);
         }
       });
 
@@ -518,9 +516,14 @@
     };
   }
 
-  function buildChangzhi24hXlsxBytes(data) {
+  function buildChangzhi24hXlsxBytes(data, mn = '849') {
     const dt = parseYMD(data.date);
     const y = dt.getFullYear(), m = dt.getMonth() + 1, d = dt.getDate();
+    const targetRow = (data.rows && data.rows.find(r => r.mn === String(mn || '849'))) || (data.rows && data.rows[0]);
+    const townShort = targetRow ? targetRow.short : '竖岗镇';
+    const p25 = targetRow ? targetRow.pm25 : new Array(24).fill(null);
+    const p10 = targetRow ? targetRow.pm10 : new Array(24).fill(null);
+
     const wb = new WorkbookBuilder();
     const ws = wb.addSheet(`${m}月${d}日24小时数据`);
 
@@ -531,7 +534,7 @@
 
     ws.merge(1, 1, 1, 6);
     ws.setRowHeight(1, 28);
-    ws.setCell(1, 1, `长智镇 ${y}年${m}月${d}日 24小时空气质量数据`, stTitle);
+    ws.setCell(1, 1, `${townShort} ${y}年${m}月${d}日 24小时空气质量数据`, stTitle);
 
     ws.merge(2, 1, 2, 3);
     ws.merge(2, 4, 2, 6);
@@ -549,15 +552,15 @@
     for (let i = 0; i < 12; i++) {
       const r = 4 + i;
       ws.setRowHeight(r, 20);
-      const s1 = data.changzhi.seg1[i];
-      const s2 = data.changzhi.seg2[i];
+      const h1 = i;
+      const h2 = i + 12;
       const vals = [
-        s1.hour,
-        s1.pm25 !== null && s1.pm25 !== undefined ? s1.pm25 : '',
-        s1.pm10 !== null && s1.pm10 !== undefined ? s1.pm10 : '',
-        s2.hour,
-        s2.pm25 !== null && s2.pm25 !== undefined ? s2.pm25 : '',
-        s2.pm10 !== null && s2.pm10 !== undefined ? s2.pm10 : '',
+        `${pad2(h1)}:00`,
+        p25[h1] !== null && p25[h1] !== undefined ? p25[h1] : '',
+        p10[h1] !== null && p10[h1] !== undefined ? p10[h1] : '',
+        `${pad2(h2)}:00`,
+        p25[h2] !== null && p25[h2] !== undefined ? p25[h2] : '',
+        p10[h2] !== null && p10[h2] !== undefined ? p10[h2] : '',
       ];
       vals.forEach((v, ci) => ws.setCell(r, ci + 1, v, stCell));
     }
@@ -565,7 +568,7 @@
     [12, 11, 11, 12, 11, 11].forEach((w, i) => ws.setColWidth(i + 1, w));
 
     return {
-      filename: `长智镇${y}年${m}月${d}日24小时数据.xlsx`,
+      filename: `${townShort}${y}年${m}月${d}日24小时数据.xlsx`,
       bytes: wb.toUint8Array(),
     };
   }
@@ -1170,9 +1173,9 @@
     const stSub = { font: { bold: true, size: 10, color: '1F3864' }, fill: 'D9E2F3', align: 'center', border: true, wrap: true };
     const stSubDate = { font: { bold: true, size: 10, color: '1F3864' }, fill: 'D9E2F3', align: 'center', border: true, numFmt: 'm/d/yyyy' };
 
-    const makeBodyStyle = (isSelf, align = 'center', numFmt = '') => ({
-      font: { bold: !!isSelf, size: 10, color: '000000' },
-      fill: isSelf ? '9BBB59' : '',
+    const makeBodyStyle = (_isSelf, align = 'center', numFmt = '') => ({
+      font: { bold: false, size: 10, color: '000000' },
+      fill: '',
       align,
       border: true,
       numFmt,

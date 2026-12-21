@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-长智镇空气质量统计报告（端口 8088）
+通许县空气质量统计报告（端口 8088）
 ================================================================
 单文件 Python + 内置 ThreadingHTTPServer + 网页
-数据范围：通许县 11 个考核乡镇（本站 = 通许长智镇 MN=853）+ 周边/县城参照站 + 全市 116 站实时盯盘
+数据范围：通许县 11 个考核乡镇 + 周边/县城参照站 + 全市 116 站实时盯盘
 功能：
   1. 按日统计（24小时）：11 乡镇逐时 PM2.5 / PM10（底部均值行 + 每小时及日均后四名标红）+ 6 个周边/县城参照站 + 导出 Excel
   2. 实时盯盘 · 气象溯源 · 预警巡检：
@@ -48,13 +48,13 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 from access_guard import AccessGuard
 HOURLY_CACHE_DIR = os.path.join(BASE_DIR, "小时数据缓存")
-CHANGZHI_HOURLY_OUT_DIR = os.path.join(BASE_DIR, "长智镇小时数据")
+CHANGZHI_HOURLY_OUT_DIR = os.path.join(BASE_DIR, "单镇小时数据")
 DAILY_EXCEL_OUT_DIR = os.path.join(BASE_DIR, "按日统计Excel")
 
 for _d in (HOURLY_CACHE_DIR, CHANGZHI_HOURLY_OUT_DIR, DAILY_EXCEL_OUT_DIR):
     os.makedirs(_d, exist_ok=True)
 
-GUARD = AccessGuard(BASE_DIR, site_name="长智镇24小时统计")
+GUARD = AccessGuard(BASE_DIR, site_name="通许24小时统计")
 
 SOAP_URL = "http://211.142.110.42:9874/AirData.asmx"
 SOAP_USER = "comleader"
@@ -582,8 +582,6 @@ def export_daily_11towns_excel(date_str):
 
     hdr_fill = PatternFill("solid", fgColor="1F3A5F")
     hdr_font = Font(name="Microsoft YaHei", bold=True, color="FFFFFF", size=10)
-    self_fill = PatternFill("solid", fgColor="FFF3CD")
-    self_font = Font(name="Microsoft YaHei", bold=True, color="8A4B00", size=10)
     worst_fill = PatternFill("solid", fgColor="FDE8E8")
     worst_font = Font(name="Microsoft YaHei", bold=True, color="B91C1C", size=10)
     avg_fill = PatternFill("solid", fgColor="E8EEF5")
@@ -625,9 +623,7 @@ def export_daily_11towns_excel(date_str):
             for c, al in ((c_idx, center), (c_name, left)):
                 c.alignment = al
                 c.border = border
-                c.font = self_font if row["is_self"] else norm_font
-                if row["is_self"]:
-                    c.fill = self_fill
+                c.font = norm_font
 
             for h in range(24):
                 val = row[key][h]
@@ -637,18 +633,14 @@ def export_daily_11towns_excel(date_str):
                 cell.border = border
                 if val is None:
                     cell.value = ""
-                    cell.font = self_font if row["is_self"] else norm_font
-                    if row["is_self"]:
-                        cell.fill = self_fill
+                    cell.font = norm_font
                 elif wr is not None:
                     cell.value = f"{val}(倒{wr})"
                     cell.font = worst_font
                     cell.fill = worst_fill
                 else:
                     cell.value = val
-                    cell.font = self_font if row["is_self"] else norm_font
-                    if row["is_self"]:
-                        cell.fill = self_fill
+                    cell.font = norm_font
 
             avg_val = row[avg_key]
             w_avg = row[w_avg_key]
@@ -657,18 +649,14 @@ def export_daily_11towns_excel(date_str):
             c_avg.border = border
             if avg_val is None:
                 c_avg.value = ""
-                c_avg.font = self_font if row["is_self"] else norm_font
-                if row["is_self"]:
-                    c_avg.fill = self_fill
+                c_avg.font = norm_font
             elif w_avg is not None:
                 c_avg.value = f"{avg_val}(倒{w_avg})"
                 c_avg.font = worst_font
                 c_avg.fill = worst_fill
             else:
                 c_avg.value = avg_val
-                c_avg.font = self_font if row["is_self"] else norm_font
-                if row["is_self"]:
-                    c_avg.fill = self_fill
+                c_avg.font = norm_font
 
         avg_r = 3 + len(data["rows"])
         ws.row_dimensions[avg_r].height = 22
@@ -731,13 +719,17 @@ def export_daily_11towns_excel(date_str):
     return out_path, filename
 
 
-def export_changzhi_24h_excel(date_str):
-    """生成长智镇 24 小时 Excel（横向两段 00:00~11:00 / 12:00~23:00，不标注倒数、不高亮），直接保存到本地目录。"""
+def export_changzhi_24h_excel(date_str, mn=None):
+    """生成指定乡镇 24 小时 Excel（横向两段 00:00~11:00 / 12:00~23:00，不标注倒数、不高亮），直接保存到本地目录。"""
     if openpyxl is None:
         raise RuntimeError("缺少 openpyxl 库，请运行: python3 -m pip install --user openpyxl")
 
+    st = next((s for s in TONGXU_STATIONS if s["mn"] == str(mn or "").strip()), TONGXU_STATIONS[0])
+    target_mn = st["mn"]
+    town_short = st["short"]
+
     payload, _ = fetch_24h_tongxu(date_str, force=False)
-    cz = payload["hourly"].get(SELF_MN, {"pm25": [None] * 24, "pm10": [None] * 24})
+    cz = payload["hourly"].get(target_mn, {"pm25": [None] * 24, "pm10": [None] * 24})
     p25 = cz["pm25"]
     p10 = cz["pm10"]
 
@@ -754,7 +746,7 @@ def export_changzhi_24h_excel(date_str):
 
     ws.merge_cells("A1:F1")
     c = ws["A1"]
-    c.value = f"长智镇 {dt.year}年{dt.month}月{dt.day}日 24小时空气质量数据"
+    c.value = f"{town_short} {dt.year}年{dt.month}月{dt.day}日 24小时空气质量数据"
     c.font = Font(name="Microsoft YaHei", bold=True, size=14)
     c.alignment = center
     ws.row_dimensions[1].height = 28
@@ -802,7 +794,7 @@ def export_changzhi_24h_excel(date_str):
     for col_idx, width in enumerate([12, 11, 11, 12, 11, 11], start=1):
         ws.column_dimensions[get_column_letter(col_idx)].width = width
 
-    filename = f"长智镇{dt.year}年{dt.month}月{dt.day}日24小时数据.xlsx"
+    filename = f"{town_short}{dt.year}年{dt.month}月{dt.day}日24小时数据.xlsx"
     out_path = os.path.join(CHANGZHI_HOURLY_OUT_DIR, filename)
     wb.save(out_path)
     return out_path, filename
@@ -1107,7 +1099,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>长智镇空气质量统计与实时盯盘</title>
+<title>通许县空气质量统计与实时盯盘</title>
 <style>
 :root{
   --primary:#1d4ed8;
@@ -1235,7 +1227,7 @@ td.worst-cell,tr.self-row td.worst-cell{background:#fff1f2!important;color:#be12
 </head>
 <body>
 <header>
-  <h1>长智镇空气质量统计与实时盯盘</h1>
+  <h1>通许县空气质量统计与实时盯盘</h1>
   <div class="tabs">
     <button class="tab-btn active" id="tab-btn-daily" onclick="switchTab('daily')">按日统计（24小时）</button>
     <button class="tab-btn" id="tab-btn-realtime" onclick="switchTab('realtime')">实时盯盘 · 气象溯源 · 预警巡检</button>
@@ -1254,12 +1246,26 @@ td.worst-cell,tr.self-row td.worst-cell{background:#fff1f2!important;color:#be12
       <button class="btn sec" id="btn-daily-force" onclick="loadDaily(true)">补拉缺失时段</button>
       <label><input type="checkbox" id="chk-show-ref" checked onchange="reRenderDaily()"> 显示周边及县城参照站</label>
       <button class="btn green" id="btn-daily-excel" onclick="exportDailyExcel()">导出小时统计Excel</button>
-      <button class="btn green" id="btn-cz-excel" onclick="exportChangzhiExcel()">生成长智镇24小时Excel</button>
+      <label for="single-town-select">单镇24h：</label>
+      <select id="single-town-select" onchange="renderSingleTownHourly()">
+        <option value="849">竖岗镇</option>
+        <option value="850">玉皇庙镇</option>
+        <option value="851">四所楼镇</option>
+        <option value="852">朱砂镇</option>
+        <option value="853">长智镇</option>
+        <option value="854">冯庄乡</option>
+        <option value="855">孙营乡</option>
+        <option value="856">大岗李乡</option>
+        <option value="857">邸阁乡</option>
+        <option value="858">练城乡</option>
+        <option value="859">厉庄乡</option>
+      </select>
+      <button class="btn green" id="btn-cz-excel" onclick="exportChangzhiExcel()">生成该镇24小时Excel</button>
       <div class="status-bar" id="daily-status"></div>
     </div>
 
     <div class="card">
-      <h2>长智镇 24 小时逐时数据</h2>
+      <h2 id="single-town-title">竖岗镇 24 小时逐时数据</h2>
       <div class="table-wrap" id="cz-hourly-wrap"><div class="empty">暂无数据</div></div>
     </div>
 
@@ -1381,21 +1387,27 @@ function loadDaily(force){
 
 function reRenderDaily(){
   if(!lastDailyData) return;
-  renderChangzhiHourly(lastDailyData);
+  renderSingleTownHourly();
   renderTongxuHourly('tx-pm25-wrap', lastDailyData.rows, lastDailyData.ref_rows, lastDailyData.avg_row, 'pm25', 'avg_pm25', 'worst_pm25', 'worst_avg_pm25');
   renderTongxuHourly('tx-pm10-wrap', lastDailyData.rows, lastDailyData.ref_rows, lastDailyData.avg_row, 'pm10', 'avg_pm10', 'worst_pm10', 'worst_avg_pm10');
 }
 
-function renderChangzhiHourly(d){
-  const s1 = d.changzhi.seg1, s2 = d.changzhi.seg2;
+function renderSingleTownHourly(){
+  if(!lastDailyData || !lastDailyData.rows || !lastDailyData.rows.length) return;
+  const sel = $('single-town-select');
+  const mn = sel ? sel.value : '849';
+  const row = lastDailyData.rows.find(r=>r.mn === mn) || lastDailyData.rows[0];
+  $('single-town-title').textContent = `${row.short} 24 小时逐时数据`;
   let html = '<table class="cz-table"><thead>';
   html += '<tr><th class="seg" colspan="3">00:00 ~ 11:00</th><th class="seg" colspan="3">12:00 ~ 23:00</th></tr>';
   html += '<tr><th>时段</th><th>PM2.5</th><th>PM10</th><th>时段</th><th>PM2.5</th><th>PM10</th></tr>';
   html += '</thead><tbody>';
   for(let i=0;i<12;i++){
+    const h1 = String(i).padStart(2,'0') + ':00';
+    const h2 = String(i+12).padStart(2,'0') + ':00';
     html += `<tr>
-      <td>${s1[i].hour}</td><td>${fmtVal(s1[i].pm25)}</td><td>${fmtVal(s1[i].pm10)}</td>
-      <td>${s2[i].hour}</td><td>${fmtVal(s2[i].pm25)}</td><td>${fmtVal(s2[i].pm10)}</td>
+      <td>${h1}</td><td>${fmtVal(row.pm25[i])}</td><td>${fmtVal(row.pm10[i])}</td>
+      <td>${h2}</td><td>${fmtVal(row.pm25[i+12])}</td><td>${fmtVal(row.pm10[i+12])}</td>
     </tr>`;
   }
   html += '</tbody></table>';
@@ -1407,9 +1419,7 @@ function renderTongxuHourly(elId, rows, refRows, avgRow, key, avgKey, worstKey, 
   for(let h=0;h<24;h++) html += `<th>${String(h).padStart(2,'0')}时</th>`;
   html += '<th>日均</th></tr></thead><tbody>';
   rows.forEach(r=>{
-    const cls = r.is_self ? ' class="self-row"' : '';
-    const badge = r.is_self ? '<span class="tag-self">本站</span>' : '';
-    html += `<tr${cls}><td>${r.idx}</td><td class="left">${r.short}${badge}</td>`;
+    html += `<tr><td>${r.idx}</td><td class="left">${r.short}</td>`;
     r[key].forEach((v, h)=>{
       const wr = r[worstKey] ? r[worstKey][h] : null;
       if(v !== null && v !== undefined && wr){
@@ -1478,13 +1488,16 @@ function exportDailyExcel(){
 function exportChangzhiExcel(){
   const dateStr = $('daily-date').value;
   if(!dateStr){ setDailyStatus('请先选择日期', 'err'); return; }
+  const sel = $('single-town-select');
+  const mn = sel ? sel.value : '849';
+  const townName = sel && sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text : '单乡镇';
   $('btn-cz-excel').disabled = true;
-  setDailyStatus(`正在生成长智镇 ${dateStr} 24小时 Excel...`);
-  fetch(`/api/export_changzhi_hourly?date=${encodeURIComponent(dateStr)}`, {method:'POST'})
+  setDailyStatus(`正在生成 ${townName} ${dateStr} 24小时 Excel...`);
+  fetch(`/api/export_changzhi_hourly?date=${encodeURIComponent(dateStr)}&mn=${encodeURIComponent(mn)}`, {method:'POST'})
     .then(r=>r.json())
     .then(d=>{
       if(d.error){ setDailyStatus('生成失败：'+d.error, 'err'); return; }
-      const dlUrl = `/api/download_changzhi_hourly?date=${encodeURIComponent(dateStr)}`;
+      const dlUrl = `/api/download_changzhi_hourly?date=${encodeURIComponent(dateStr)}&mn=${encodeURIComponent(mn)}`;
       showDownloadStatus(dlUrl, d.filename);
       triggerDownload(dlUrl, d.filename);
     })
@@ -1815,11 +1828,12 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/download_changzhi_hourly":
             date_str = qs.get("date", [""])[0].strip()
+            mn = qs.get("mn", ["849"])[0].strip()
             if not re.match(r"^\d{4}-\d{2}-\d{2}$", date_str):
                 self._send("日期格式错误", "text/plain; charset=utf-8", status=400)
                 return
             try:
-                out_path, filename = export_changzhi_24h_excel(date_str)
+                out_path, filename = export_changzhi_24h_excel(date_str, mn=mn)
                 self._send_xlsx_file(out_path, filename)
             except Exception as e:
                 self._send(str(e), "text/plain; charset=utf-8", status=500)
@@ -1856,11 +1870,12 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/download_changzhi_hourly":
             date_str = qs.get("date", [""])[0].strip()
+            mn = qs.get("mn", ["849"])[0].strip()
             if not re.match(r"^\d{4}-\d{2}-\d{2}$", date_str):
                 self._send("日期格式错误", "text/plain; charset=utf-8", status=400)
                 return
             try:
-                out_path, filename = export_changzhi_24h_excel(date_str)
+                out_path, filename = export_changzhi_24h_excel(date_str, mn=mn)
                 self._send_xlsx_file(out_path, filename)
             except Exception as e:
                 self._send(str(e), "text/plain; charset=utf-8", status=500)
@@ -1870,11 +1885,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_export_changzhi(self, qs):
         date_str = qs.get("date", [""])[0].strip()
+        mn = qs.get("mn", ["849"])[0].strip()
         if not re.match(r"^\d{4}-\d{2}-\d{2}$", date_str):
             self._send_json({"error": "日期格式错误，应为 YYYY-MM-DD"}, 400)
             return
         try:
-            out_path, filename = export_changzhi_24h_excel(date_str)
+            out_path, filename = export_changzhi_24h_excel(date_str, mn=mn)
             self._send_json({"ok": True, "path": out_path, "filename": filename, "dir": CHANGZHI_HOURLY_OUT_DIR})
         except Exception as e:
             self._send_json({"error": str(e)}, 500)
@@ -1931,7 +1947,7 @@ def main():
     for p in (PREFERRED_PORT, PREFERRED_PORT + 1):
         if _is_own_service(p):
             url = f"http://127.0.0.1:{p}/"
-            print(f"长智镇空气质量统计服务已在运行，直接打开：{url}")
+            print(f"通许县空气质量统计服务已在运行，直接打开：{url}")
             webbrowser.open(url)
             return
 
@@ -1943,12 +1959,12 @@ def main():
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     url = f"http://127.0.0.1:{port}/"
     print("=" * 56)
-    print(f"长智镇空气质量统计报告已启动：{url}")
+    print(f"通许县空气质量统计报告已启动：{url}")
     lan_ip = get_lan_ip()
     if lan_ip:
         print(f"局域网访问地址：http://{lan_ip}:{port}/")
     print(f"小时统计 Excel 保存目录：{DAILY_EXCEL_OUT_DIR}")
-    print(f"长智镇小时 Excel 保存目录：{CHANGZHI_HOURLY_OUT_DIR}")
+    print(f"单镇小时 Excel 保存目录：{CHANGZHI_HOURLY_OUT_DIR}")
     print("关闭此终端窗口即停止服务。")
     print("=" * 56, flush=True)
 

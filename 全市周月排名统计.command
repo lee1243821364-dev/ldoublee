@@ -600,8 +600,6 @@ def build_period_workbook_xlsx(data, filename):
     hdr_font = Font(name="Microsoft YaHei", bold=True, color="FFFFFF", size=10)
     sub_fill = PatternFill("solid", fgColor="D9E2F3")
     sub_font = Font(name="Microsoft YaHei", bold=True, color="1F3864", size=10)
-    self_fill = PatternFill("solid", fgColor="9BBB59")
-    self_font = Font(name="Microsoft YaHei", bold=True, color="000000", size=10)
     norm_font = Font(name="Microsoft YaHei", size=10)
 
     prev_dates = [datetime.datetime.strptime(d, "%Y-%m-%d").date() for d in data["prev_dates"]]
@@ -694,50 +692,38 @@ def build_period_workbook_xlsx(data, filename):
 
     for ri, row in enumerate(data["pm25_daily"], start=4):
         ws1.row_dimensions[ri].height = 19
-        is_self = row["is_self"]
-        f_use = self_font if is_self else norm_font
 
         c1 = ws1.cell(row=ri, column=1, value=row["idx"])
         c2 = ws1.cell(row=ri, column=2, value=row["county"])
         c3 = ws1.cell(row=ri, column=3, value=row["name"])
         for c, al in ((c1, center), (c2, center), (c3, left)):
-            c.font = f_use
+            c.font = norm_font
             c.alignment = al
             c.border = border
-            if is_self:
-                c.fill = self_fill
 
         for i, v in enumerate(row["prev_vals"]):
             c = ws1.cell(row=ri, column=prev_start_col + i, value=v if v is not None else None)
-            c.font = f_use
+            c.font = norm_font
             c.alignment = center
             c.border = border
-            if is_self:
-                c.fill = self_fill
 
         for i, v in enumerate(row["cur_vals"]):
             c = ws1.cell(row=ri, column=cur_start_col + i, value=v if v is not None else None)
-            c.font = f_use
+            c.font = norm_font
             c.alignment = center
             c.border = border
-            if is_self:
-                c.fill = self_fill
 
         c_cavg = ws1.cell(row=ri, column=cur_avg_col, value=f'=IF(COUNT({cur_start_let}{ri}:{cur_end_let}{ri})=0,"",AVERAGE({cur_start_let}{ri}:{cur_end_let}{ri}))')
         c_cavg.number_format = "0_ "
-        c_cavg.font = f_use
+        c_cavg.font = norm_font
         c_cavg.alignment = center
         c_cavg.border = border
-        if is_self:
-            c_cavg.fill = self_fill
 
         c_pavg = ws1.cell(row=ri, column=prev_avg_col, value=f'=IF(COUNT({prev_start_let}{ri}:{prev_end_let}{ri})=0,"",AVERAGE({prev_start_let}{ri}:{prev_end_let}{ri}))' if n_prev > 0 else "")
         c_pavg.number_format = "0_ "
-        c_pavg.font = f_use
+        c_pavg.font = norm_font
         c_pavg.alignment = center
         c_pavg.border = border
-        if is_self:
-            c_pavg.fill = self_fill
 
     ws1.column_dimensions["A"].width = 6
     ws1.column_dimensions["B"].width = 9
@@ -801,34 +787,26 @@ def build_period_workbook_xlsx(data, filename):
 
     for ri, row in enumerate(data["pm10_daily"], start=4):
         ws2.row_dimensions[ri].height = 19
-        is_self = row["is_self"]
-        f_use = self_font if is_self else norm_font
 
         c1 = ws2.cell(row=ri, column=1, value=row["idx"])
         c2 = ws2.cell(row=ri, column=2, value=row["county"])
         c3 = ws2.cell(row=ri, column=3, value=row["name"])
         for c, al in ((c1, center), (c2, center), (c3, left)):
-            c.font = f_use
+            c.font = norm_font
             c.alignment = al
             c.border = border
-            if is_self:
-                c.fill = self_fill
 
         for i, v in enumerate(row["cur_vals"]):
             c = ws2.cell(row=ri, column=p10_start_col + i, value=v if v is not None else None)
-            c.font = f_use
+            c.font = norm_font
             c.alignment = center
             c.border = border
-            if is_self:
-                c.fill = self_fill
 
         c_avg = ws2.cell(row=ri, column=p10_avg_col, value=f'=IF(COUNT({p10_start_let}{ri}:{p10_end_let}{ri})=0,"",AVERAGE({p10_start_let}{ri}:{p10_end_let}{ri}))')
         c_avg.number_format = "0_ "
-        c_avg.font = f_use
+        c_avg.font = norm_font
         c_avg.alignment = center
         c_avg.border = border
-        if is_self:
-            c_avg.fill = self_fill
 
     ws2.column_dimensions["A"].width = 6
     ws2.column_dimensions["B"].width = 9
@@ -893,8 +871,6 @@ def build_period_workbook_xlsx(data, filename):
 
     for ri, row in enumerate(data["ranking"], start=3):
         ws3.row_dimensions[ri].height = 20
-        is_self = row["is_self"]
-        f_use = self_font if is_self else norm_font
 
         formulas_row = [
             row["idx"],
@@ -912,11 +888,9 @@ def build_period_workbook_xlsx(data, filename):
         ]
         for ci, val in enumerate(formulas_row, start=1):
             c = ws3.cell(row=ri, column=ci, value=val)
-            c.font = f_use
+            c.font = norm_font
             c.alignment = left if ci == 3 else center
             c.border = border
-            if is_self:
-                c.fill = self_fill
             if ci in (4, 6, 8, 11):
                 c.number_format = "0.0"
             elif ci == 9:
@@ -1275,8 +1249,7 @@ function renderMonthDaily(){
   d.cur_date_labels.forEach(lb=>{ h1 += `<th class="sub-h">${lb}</th>`; });
   h1 += `<th class="sub-h">${d.cur_yy}均值</th><th class="sub-h">${d.prev_yy}均值</th></tr></thead><tbody>`;
   p25Rows.forEach(r=>{
-    const cls = r.is_self ? ' class="self-row"' : '';
-    h1 += `<tr${cls}><td>${r.idx}</td><td>${r.county}</td><td class="left">${r.name}</td>`;
+    h1 += `<tr><td>${r.idx}</td><td>${r.county}</td><td class="left">${r.name}</td>`;
     r.prev_vals.forEach(v=>{ h1 += `<td>${v===null ? '' : (v===0 ? '<span class="zero">0</span>' : v)}</td>`; });
     r.cur_vals.forEach(v=>{ h1 += `<td>${v===null ? '' : (v===0 ? '<span class="zero">0</span>' : v)}</td>`; });
     h1 += `<td class="avg-col">${fmtVal(r.cur_avg_int)}</td><td class="avg-col">${fmtVal(r.prev_avg_int)}</td></tr>`;
@@ -1290,8 +1263,7 @@ function renderMonthDaily(){
   d.cur_date_labels.forEach(lb=>{ h2 += `<th class="sub-h">${lb}</th>`; });
   h2 += `<th class="sub-h">均值</th></tr></thead><tbody>`;
   p10Rows.forEach(r=>{
-    const cls = r.is_self ? ' class="self-row"' : '';
-    h2 += `<tr${cls}><td>${r.idx}</td><td>${r.county}</td><td class="left">${r.name}</td>`;
+    h2 += `<tr><td>${r.idx}</td><td>${r.county}</td><td class="left">${r.name}</td>`;
     r.cur_vals.forEach(v=>{ h2 += `<td>${v===null ? '' : (v===0 ? '<span class="zero">0</span>' : v)}</td>`; });
     h2 += `<td class="avg-col">${fmtVal(r.cur_avg_int)}</td></tr>`;
   });
@@ -1354,8 +1326,7 @@ function buildRankingHtml(d, county, sortMode){
     <th class="sub-h">变化率</th><th class="sub-h">排序</th>
   </tr></thead><tbody>`;
   rows.forEach(r=>{
-    const cls = r.is_self ? ' class="self-row"' : '';
-    html += `<tr${cls}>
+    html += `<tr>
       <td>${r.idx}</td>
       <td>${r.county}</td>
       <td class="left">${r.name}</td>

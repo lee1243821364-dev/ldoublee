@@ -89,21 +89,27 @@
 
   function reRenderDaily() {
     if (!lastDailyData) return;
-    renderChangzhiHourly(lastDailyData);
+    renderSingleTownHourly();
     renderTongxuHourly('tx-pm25-wrap', lastDailyData.rows, lastDailyData.ref_rows, lastDailyData.avg_row, 'pm25', 'avg_pm25', 'worst_pm25', 'worst_avg_pm25');
     renderTongxuHourly('tx-pm10-wrap', lastDailyData.rows, lastDailyData.ref_rows, lastDailyData.avg_row, 'pm10', 'avg_pm10', 'worst_pm10', 'worst_avg_pm10');
   }
 
-  function renderChangzhiHourly(d) {
-    const s1 = d.changzhi.seg1, s2 = d.changzhi.seg2;
+  function renderSingleTownHourly() {
+    if (!lastDailyData || !lastDailyData.rows || !lastDailyData.rows.length) return;
+    const sel = $('single-town-select');
+    const mn = sel ? sel.value : '849';
+    const row = lastDailyData.rows.find(r => r.mn === mn) || lastDailyData.rows[0];
+    $('single-town-title').textContent = `${row.short} 24 小时逐时数据`;
     let html = '<table><thead>';
     html += '<tr><th colspan="3" class="cz-seg-head">00:00 ~ 11:00</th><th colspan="3" class="cz-seg-head">12:00 ~ 23:00</th></tr>';
     html += '<tr><th>时段</th><th>PM2.5</th><th>PM10</th><th>时段</th><th>PM2.5</th><th>PM10</th></tr>';
     html += '</thead><tbody>';
     for (let i = 0; i < 12; i++) {
+      const h1 = `${String(i).padStart(2, '0')}:00`;
+      const h2 = `${String(i + 12).padStart(2, '0')}:00`;
       html += `<tr>
-        <td>${s1[i].hour}</td><td>${fmtVal(s1[i].pm25)}</td><td>${fmtVal(s1[i].pm10)}</td>
-        <td>${s2[i].hour}</td><td>${fmtVal(s2[i].pm25)}</td><td>${fmtVal(s2[i].pm10)}</td>
+        <td>${h1}</td><td>${fmtVal(row.pm25[i])}</td><td>${fmtVal(row.pm10[i])}</td>
+        <td>${h2}</td><td>${fmtVal(row.pm25[i + 12])}</td><td>${fmtVal(row.pm10[i + 12])}</td>
       </tr>`;
     }
     html += '</tbody></table>';
@@ -116,9 +122,7 @@
     html += '<th>日均</th></tr></thead><tbody>';
 
     rows.forEach(r => {
-      const cls = r.is_self ? ' class="self-row"' : '';
-      const badge = r.is_self ? '<span class="tag-self">本站</span>' : '';
-      html += `<tr${cls}><td>${r.idx}</td><td class="left">${r.short}${badge}</td>`;
+      html += `<tr><td>${r.idx}</td><td class="left">${r.short}</td>`;
       r[key].forEach((v, h) => {
         const wr = r[worstKey] ? r[worstKey][h] : null;
         if (v !== null && v !== undefined && wr) {
@@ -176,13 +180,16 @@
   async function exportChangzhiExcel() {
     const dateStr = $('daily-date').value;
     if (!dateStr) { setStatus('daily-status', '请先选择日期', 'err'); return; }
+    const sel = $('single-town-select');
+    const mn = sel ? sel.value : '849';
+    const townName = sel && sel.options && sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text : '单乡镇';
     $('btn-cz-excel').disabled = true;
-    setStatus('daily-status', `正在生成长智镇 ${dateStr} 24小时 Excel...`);
+    setStatus('daily-status', `正在生成 ${townName} ${dateStr} 24小时 Excel...`);
     try {
       const d = (lastDailyData && lastDailyData.date === dateStr)
         ? lastDailyData
         : await Core.buildDailyResponse(dateStr, false);
-      const { filename, bytes } = Core.buildChangzhi24hXlsxBytes(d);
+      const { filename, bytes } = Core.buildChangzhi24hXlsxBytes(d, mn);
       const res = await Storage.exportAndShareXlsx(filename, bytes);
       setStatus('daily-status', res.cancelled ? `已生成 ${filename}` : `已导出：${filename}`, 'ok');
     } catch (e) {
@@ -457,12 +464,11 @@
     </tr></thead><tbody>`;
 
     rows.forEach(r => {
-      const cls = r.is_self ? ' class="self-green"' : '';
       let rkCls = '';
       if (r.final_rank !== null && r.final_rank <= 10) rkCls = ' class="rank-top"';
       else if (r.final_rank !== null && r.final_rank >= 62) rkCls = ' class="rank-bad"';
       const pctTxt = r.ratio_pct !== null ? `${r.ratio_pct}%` : '';
-      html += `<tr${cls}>
+      html += `<tr>
         <td>${r.idx}</td><td>${r.county}</td><td class="left">${r.name}</td>
         <td>${r.pm10_1dp !== null ? r.pm10_1dp.toFixed(1) : ''}</td><td>${fmtVal(r.rank_pm10)}</td>
         <td>${r.pm25_1dp !== null ? r.pm25_1dp.toFixed(1) : ''}</td><td>${fmtVal(r.rank_pm25)}</td>
@@ -513,8 +519,7 @@
     h1 += `<th class="sub-h">${d.cur_yy}均值</th><th class="sub-h">${d.prev_yy}均值</th></tr></thead><tbody>`;
 
     p25Rows.forEach(r => {
-      const cls = r.is_self ? ' class="self-green"' : '';
-      h1 += `<tr${cls}><td>${r.idx}</td><td>${r.county}</td><td class="left">${r.name}</td>`;
+      h1 += `<tr><td>${r.idx}</td><td>${r.county}</td><td class="left">${r.name}</td>`;
       r.prev_vals.forEach(v => { h1 += `<td>${v === null ? '' : (v === 0 ? '<span class="zero">0</span>' : v)}</td>`; });
       r.cur_vals.forEach(v => { h1 += `<td>${v === null ? '' : (v === 0 ? '<span class="zero">0</span>' : v)}</td>`; });
       h1 += `<td class="avg-col">${fmtVal(r.cur_avg_int)}</td><td class="avg-col">${fmtVal(r.prev_avg_int)}</td></tr>`;
@@ -527,8 +532,7 @@
     d.cur_date_labels.forEach(lb => { h2 += `<th class="sub-h">${lb}</th>`; });
     h2 += '<th class="sub-h">均值</th></tr></thead><tbody>';
     p10Rows.forEach(r => {
-      const cls = r.is_self ? ' class="self-green"' : '';
-      h2 += `<tr${cls}><td>${r.idx}</td><td>${r.county}</td><td class="left">${r.name}</td>`;
+      h2 += `<tr><td>${r.idx}</td><td>${r.county}</td><td class="left">${r.name}</td>`;
       r.cur_vals.forEach(v => { h2 += `<td>${v === null ? '' : (v === 0 ? '<span class="zero">0</span>' : v)}</td>`; });
       h2 += `<td class="avg-col">${fmtVal(r.cur_avg_int)}</td></tr>`;
     });
@@ -789,6 +793,7 @@
     selectQuickDate,
     loadDaily,
     reRenderDaily,
+    renderSingleTownHourly,
     exportDaily11Excel,
     exportChangzhiExcel,
     saveThresholds,

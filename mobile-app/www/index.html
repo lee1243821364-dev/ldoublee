@@ -18,7 +18,7 @@
   </header>
 
   <main class="app-main">
-    <!-- ==================== Tab 1: 按日24小时（通许11乡镇 + 长智镇 + 参照站） ==================== -->
+    <!-- ==================== Tab 1: 按日24小时（通许11乡镇 + 单镇24h + 参照站） ==================== -->
     <section id="panel-daily" class="tab-panel active">
       <div class="toolbar">
         <button class="btn sec" onclick="selectQuickDate(0)">今日</button>
@@ -28,12 +28,26 @@
         <button class="btn sec" id="btn-daily-force" onclick="loadDaily(true)">补拉缺失时段</button>
         <label><input type="checkbox" id="chk-show-ref" checked onchange="reRenderDaily()"> 显示参照站</label>
         <button class="btn green" id="btn-daily-excel" onclick="exportDaily11Excel()">导出小时统计Excel</button>
-        <button class="btn green" id="btn-cz-excel" onclick="exportChangzhiExcel()">长智镇24h Excel</button>
+        <label for="single-town-select">单镇24h</label>
+        <select id="single-town-select" onchange="renderSingleTownHourly()">
+          <option value="849">竖岗镇</option>
+          <option value="850">玉皇庙镇</option>
+          <option value="851">四所楼镇</option>
+          <option value="852">朱砂镇</option>
+          <option value="853">长智镇</option>
+          <option value="854">冯庄乡</option>
+          <option value="855">孙营乡</option>
+          <option value="856">大岗李乡</option>
+          <option value="857">邸阁乡</option>
+          <option value="858">练城乡</option>
+          <option value="859">厉庄乡</option>
+        </select>
+        <button class="btn green" id="btn-cz-excel" onclick="exportChangzhiExcel()">单镇24h Excel</button>
         <div class="status-bar" id="daily-status"></div>
       </div>
 
       <div class="card">
-        <h2>长智镇 24 小时逐时数据</h2>
+        <h2 id="single-town-title">竖岗镇 24 小时逐时数据</h2>
         <div class="table-wrap" id="cz-hourly-wrap"><div class="empty">点击「查询」加载数据</div></div>
       </div>
 
