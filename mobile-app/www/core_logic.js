@@ -487,7 +487,7 @@
       ws.setRowHeight(sepR, 20);
       ws.merge(sepR, 1, sepR, ncols);
       for (let ci = 1; ci <= ncols; ci++) {
-        ws.setCell(sepR, ci, ci === 1 ? '周边及县城参照站点（不计入11乡镇均值与倒数排名）' : '', stRefHdr);
+        ws.setCell(sepR, ci, ci === 1 ? '县城及园区参照站点（不计入11乡镇均值与倒数排名）' : '', stRefHdr);
       }
 
       data.ref_rows.forEach((ref, idx) => {

@@ -4,9 +4,9 @@
 通许县空气质量统计报告（端口 8088）
 ================================================================
 单文件 Python + 内置 ThreadingHTTPServer + 网页
-数据范围：通许县 11 个考核乡镇 + 周边/县城参照站 + 全市 116 站实时盯盘
+数据范围：通许县 11 个考核乡镇 + 县城及园区参照站 + 全市 116 站实时盯盘
 功能：
-  1. 按日统计（24小时）：11 乡镇逐时 PM2.5 / PM10（底部均值行 + 每小时及日均后四名标红）+ 6 个周边/县城参照站 + 导出 Excel
+  1. 按日统计（24小时）：11 乡镇逐时 PM2.5 / PM10（底部均值行 + 每小时及日均后四名标红）+ 县城及园区参照站 + 导出 Excel
   2. 实时盯盘 · 气象溯源 · 预警巡检：
      - 5 分钟级实时盯盘（17 个市/县标准站，含通许地税局/实验小学）+ 仪器质控/倒挂/断线/超标预警
      - 气象五参数（风向、风速、湿度、气温、气压）+ 长智镇上风向传输溯源诊断
@@ -78,14 +78,10 @@ TONGXU_STATIONS = [
     {"mn": "859", "name": "通许厉庄乡",   "short": "厉庄乡",   "is_self": False},
 ]
 
-# 周边及县城参照站点（不计入 11 乡镇均值与倒数排名）
+# 县城及园区参照站点（不计入 11 乡镇均值与倒数排名）
 REF_STATIONS = [
     {"mn": "890", "name": "通许县城关镇",   "short": "通许城关镇",   "tag": "县城"},
     {"mn": "951", "name": "通许产业集聚区", "short": "通许集聚区",   "tag": "本县园区"},
-    {"mn": "865", "name": "祥符仇楼镇",     "short": "祥符仇楼镇",   "tag": "正北接壤"},
-    {"mn": "846", "name": "杞县高阳镇",     "short": "杞县高阳镇",   "tag": "东北接壤"},
-    {"mn": "829", "name": "杞县葛岗镇",     "short": "杞县葛岗镇",   "tag": "正东接壤"},
-    {"mn": "845", "name": "杞县沙沃乡",     "short": "杞县沙沃乡",   "tag": "东南接壤"},
 ]
 
 TONGXU_11_MNS = {s["mn"] for s in TONGXU_STATIONS}
@@ -350,7 +346,7 @@ def save_hourly_cache(date_str, data):
 
 
 def fetch_24h_tongxu(date_str, force=False):
-    """拉取通许 11 乡镇 + 6 个周边/县城参照站全天 24 小时逐时 PM2.5 / PM10（3 并发，不覆盖已有有效数据）。"""
+    """拉取通许 11 乡镇 + 县城及园区参照站全天 24 小时逐时 PM2.5 / PM10（3 并发，不覆盖已有有效数据）。"""
     all_target = TONGXU_STATIONS + REF_STATIONS
     target_mns = {s["mn"] for s in all_target}
     hourly = {s["mn"]: {"pm25": [None] * 24, "pm10": [None] * 24} for s in all_target}
@@ -674,11 +670,11 @@ def export_daily_11towns_excel(date_str):
             c.alignment = left if ci == 2 else center
             c.border = border
 
-        # 周边及县城参照站点（不计入 11 乡镇均值与倒数排名）
+        # 县城及园区参照站点（不计入 11 乡镇均值与倒数排名）
         sep_r = avg_r + 1
         ws.row_dimensions[sep_r].height = 20
         ws.merge_cells(start_row=sep_r, start_column=1, end_row=sep_r, end_column=ncols)
-        sc = ws.cell(row=sep_r, column=1, value="周边及县城参照站点（不计入11乡镇均值与倒数排名）")
+        sc = ws.cell(row=sep_r, column=1, value="县城及园区参照站点（不计入11乡镇均值与倒数排名）")
         sc.font = ref_hdr_font
         sc.alignment = left
         for ci in range(1, ncols + 1):
@@ -1244,7 +1240,7 @@ td.worst-cell,tr.self-row td.worst-cell{background:#fff1f2!important;color:#be12
       <input type="date" id="daily-date">
       <button class="btn" id="btn-daily-load" onclick="loadDaily(false)">查询</button>
       <button class="btn sec" id="btn-daily-force" onclick="loadDaily(true)">补拉缺失时段</button>
-      <label><input type="checkbox" id="chk-show-ref" checked onchange="reRenderDaily()"> 显示周边及县城参照站</label>
+      <label><input type="checkbox" id="chk-show-ref" checked onchange="reRenderDaily()"> 显示县城及园区参照站</label>
       <button class="btn green" id="btn-daily-excel" onclick="exportDailyExcel()">导出小时统计Excel</button>
       <label for="single-town-select">单镇24h：</label>
       <select id="single-town-select" onchange="renderSingleTownHourly()">
@@ -1442,7 +1438,7 @@ function renderTongxuHourly(elId, rows, refRows, avgRow, key, avgKey, worstKey, 
     html += `<td>${fmtVal(avgRow[avgKey])}</td></tr>`;
   }
   if($('chk-show-ref').checked && refRows && refRows.length){
-    html += `<tr class="ref-sep-row"><td colspan="27">周边及县城参照站点（不计入11乡镇均值与倒数排名）</td></tr>`;
+    html += `<tr class="ref-sep-row"><td colspan="27">县城及园区参照站点（不计入11乡镇均值与倒数排名）</td></tr>`;
     refRows.forEach(r=>{
       html += `<tr class="ref-row"><td>参${r.idx}</td><td class="left">${r.short}<span class="tag-ref">${r.tag}</span></td>`;
       r[key].forEach(v=>{ html += `<td>${fmtVal(v)}</td>`; });

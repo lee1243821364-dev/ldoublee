@@ -147,7 +147,7 @@
     }
 
     if ($('chk-show-ref').checked && refRows && refRows.length) {
-      html += '<tr class="ref-sep-row"><td colspan="27">周边及县城参照站点（不计入11乡镇均值与倒数排名）</td></tr>';
+      html += '<tr class="ref-sep-row"><td colspan="27">县城及园区参照站点（不计入11乡镇均值与倒数排名）</td></tr>';
       refRows.forEach(r => {
         html += `<tr class="ref-row"><td>参${r.idx}</td><td class="left">${r.short}<span class="tag-ref">${r.tag}</span></td>`;
         r[key].forEach(v => { html += `<td>${fmtVal(v)}</td>`; });
