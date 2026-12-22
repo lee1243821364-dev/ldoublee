@@ -619,3 +619,90 @@ td.rank-bad {
   color: #1d4ed8;
   font-weight: 700;
 }
+
+/* 云端设备锁定全屏遮罩 */
+.cloud-lock-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: linear-gradient(160deg, #0f172a 0%, #1e3a8a 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.cloud-lock-box {
+  width: 100%;
+  max-width: 390px;
+  background: #fff;
+  border-radius: 18px;
+  padding: 26px 20px;
+  text-align: center;
+  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.35);
+}
+
+.cloud-lock-icon {
+  font-size: 42px;
+  margin-bottom: 6px;
+}
+
+.cloud-lock-box h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+  color: #0f172a;
+}
+
+.cloud-lock-box p {
+  margin: 0 0 16px;
+  font-size: 13px;
+  color: #475569;
+  line-height: 1.55;
+}
+
+.cloud-lock-info {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  font-size: 12.5px;
+}
+
+.cloud-lock-info div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 0;
+  gap: 8px;
+}
+
+.cloud-lock-info span {
+  color: #64748b;
+}
+
+.cloud-code-pill {
+  background: #dbeafe;
+  color: #1d4ed8;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-family: ui-monospace, monospace;
+}
+
+.cloud-lock-btns {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cloud-lock-btns .btn {
+  width: 100%;
+  min-height: 40px;
+}
+
+.cloud-lock-tip {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #64748b;
+  min-height: 16px;
+}
